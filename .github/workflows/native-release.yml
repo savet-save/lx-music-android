@@ -77,6 +77,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           KEEP_DRAFT: ${{ inputs.draft || false }}
           NATIVE_BUNDLE_MDX: 'true'
+          # R8, Lint and both editions share the Gradle build process.
+          GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" -Dorg.gradle.workers.max=2'
         run: |
           arguments=(--tag "$RELEASE_TAG")
           if [[ "$KEEP_DRAFT" == 'true' ]]; then arguments+=(--draft); fi
