@@ -77,3 +77,6 @@ bash ./gradlew --no-daemon :app:connectedDebugAndroidTest "${regression_options[
   -Pandroid.testInstrumentationRunnerArguments.runDownloadJobs=true \
   -Pandroid.testInstrumentationRunnerArguments.updateFixture=/data/local/tmp/lx-native-update-fixture.apk \
   -Pandroid.testInstrumentationRunnerArguments.wrongSignerFixture=/data/local/tmp/lx-native-wrong-signer.apk
+
+# The optimized APK has its own tests that avoid the debug suite's private Kotlin APIs.
+bash ./gradlew --no-daemon :app:connectedReleaseSmokeAndroidTest -PnativeReleaseSmokeTest=true

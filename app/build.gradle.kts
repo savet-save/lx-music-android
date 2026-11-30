@@ -38,6 +38,7 @@ val mdxModelSpec = Properties().apply {
     rootProject.file("gradle/mdx-model.properties").inputStream().use(::load)
 }
 val bundledMdxModel = providers.gradleProperty("nativeBundledMdxModel")
+val releaseSmokeTest = providers.gradleProperty("nativeReleaseSmokeTest").map { it.toBooleanStrict() }.orElse(false)
 val stageMdxModel = tasks.register<StageMdxModel>("stageMdxModel") {
     model.fileProvider(bundledMdxModel.map { rootProject.file(it) })
     fileName.set(mdxModelSpec.getProperty("file"))
@@ -127,6 +128,23 @@ android {
         initWith(buildTypes.getByName("release"))
         matchingFallbacks += "release"
     }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
+    if (releaseSmokeTest.get()) {
+        buildTypes.create("releaseSmoke") {
+            initWith(buildTypes.getByName("release"))
+            applicationIdSuffix = ".releasesmoke"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+        testBuildType = "releaseSmoke"
+        defaultConfig.testInstrumentationRunner = "cn.toside.music.nativeapp.ReleaseSmokeTest"
+        sourceSets.getByName("androidTest").setRoot("src/releaseSmokeTest")
+        sourceSets.getByName("androidTest").assets.srcDir("src/androidTest/assets")
+    }
     splits.abi {
         isEnable = providers.gradleProperty("nativeSplitApks").map { it.toBooleanStrict() }.orElse(false).get()
         reset()
@@ -146,6 +164,10 @@ androidComponents {
         variant.enable = bundledMdxModel.isPresent
     }
     onVariants { variant ->
+        if (variant.buildType == "release" || variant.buildType == "releaseSmoke") {
+            // Compress the downloadable APK. Android extracts these libraries during installation.
+            variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        }
         val editionSuffix = when (variant.buildType) {
             "release" -> ""
             "modelRelease" -> {
@@ -202,6 +224,10 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.datasource.okhttp)
     testImplementation(libs.junit)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.androidx.test.junit)
+    if (releaseSmokeTest.get()) {
+        androidTestImplementation(libs.junit)
+    } else {
+        androidTestImplementation(libs.androidx.test.runner)
+        androidTestImplementation(libs.androidx.test.junit)
+    }
 }

@@ -44,7 +44,10 @@ class MdxSeparationTest {
         val folder = File.createTempFile("mdx-test", "", context.cacheDir).apply { delete(); mkdir() }
         try {
             // A tiny ONNX Identity graph with the production MDX tensor shape.
-            val model = folder.resolve("identity.onnx").apply { writeBytes(Base64.decode(IDENTITY_MODEL, Base64.DEFAULT)) }
+            val model = folder.resolve("identity.onnx").apply {
+                val encoded = InstrumentationRegistry.getInstrumentation().context.assets.open("mdx-identity.base64").bufferedReader().use { it.readText() }
+                writeBytes(Base64.decode(encoded, Base64.DEFAULT))
+            }
             val input = folder.resolve("input.wav")
             val output = folder.resolve("output.wav")
             val frames = KaraokeAudio.RATE * 7L
@@ -142,8 +145,4 @@ class MdxSeparationTest {
         return kotlin.math.abs(correlation / referencePower)
     }
 
-    private companion object {
-        const val IDENTITY_MODEL = "CAg6dAoXCgNtaXgSBnZvY2FscyIISWRlbnRpdHkSFG1keF9pZGVudGl0eV9maXh0dXJl" +
-            "Wh8KA21peBIYChYIARISCgIIAQoCCAQKAwiAEAoDCIACYiIKBnZvY2FscxIYChYIARISCgIIAQoCCAQKAwiAEAoDCIACQgIQDQ=="
-    }
 }
