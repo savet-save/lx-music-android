@@ -77,17 +77,20 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           KEEP_DRAFT: ${{ inputs.draft || false }}
           NATIVE_BUNDLE_MDX: 'true'
+          # R8, Lint and both editions share the Gradle build process.
+          GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" -Dorg.gradle.workers.max=2'
         run: |
           arguments=(--tag "$RELEASE_TAG")
           if [[ "$KEEP_DRAFT" == 'true' ]]; then arguments+=(--draft); fi
           python3 scripts/publish-release.py "${arguments[@]}"
       - name: Save release APKs, notes and reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-release-artifacts
           path: |
             app/build/reports/
+            app/build/outputs/mapping/release/mapping.txt
             build/releases/
       - name: Remove temporary signing configuration
         if: always()

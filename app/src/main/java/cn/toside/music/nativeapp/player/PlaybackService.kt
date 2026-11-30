@@ -114,6 +114,7 @@ class PlaybackService : Service() {
     private val sourceMutex = Mutex()
     private lateinit var userSource: UserSources
     private lateinit var queueStore: QueueStore
+    private var lastQueueSaveAt = 0L
     private lateinit var settings: PlayerSettings
     private lateinit var preferences: AppPreferences
     private var preferBilibiliSubtitles = false
@@ -155,7 +156,7 @@ class PlaybackService : Service() {
     override fun onCreate() {
         super.onCreate()
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
-        queueStore = QueueStore(applicationContext)
+        queueStore = QueueStore.get(this)
         settings = PlayerSettings(applicationContext)
         equalizer = PlaybackEqualizer(applicationContext, audio, settings)
         preferences = AppPreferences(applicationContext)
@@ -203,17 +204,20 @@ class PlaybackService : Service() {
             }
         }
         scope.launch {
-            var ticks = 0
             while (true) {
                 delay(200)
                 if (mutableState.value.playing) {
                     updatePosition()
-                    if (++ticks >= 25) { ticks = 0; saveQueue() }
-                } else ticks = 0
+                    if (SystemClock.elapsedRealtime() - lastQueueSaveAt >= POSITION_SAVE_INTERVAL_MS) saveQueue()
+                }
             }
         }
     }
     override fun onBind(intent: Intent?): IBinder = binder
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        savePlaybackPosition()
+        super.onTaskRemoved(rootIntent)
+    }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_EXIT -> { pause(); stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf() }
@@ -568,7 +572,7 @@ class PlaybackService : Service() {
         resolveJob?.cancel()
         if (!requestFocus()) {
             startup?.finish("focus-denied")
-            mutableState.value = PlayerState(song = song, error = message(R.string.playback_focus_error), mode = mode,
+            mutableState.value = PlayerState(song = song, position = resumePosition, error = message(R.string.playback_focus_error), mode = mode,
                 playbackRate = settings.playbackRate, volume = settings.volume)
             return
         }
@@ -832,8 +836,7 @@ class PlaybackService : Service() {
         mutableState.value = state.copy(playRequested = false)
         if (!state.preparing) player?.pause()
         nativePlayer?.pause()
-        mutableState.value = mutableState.value.copy(playing = false, position = nativePlayer?.position
-            ?: if (state.preparing) state.position else player?.currentPosition ?: state.position)
+        mutableState.value = mutableState.value.copy(playing = false, position = currentPosition(state))
         saveQueue()
         publish()
     }
@@ -940,15 +943,24 @@ class PlaybackService : Service() {
             }
         }
     }
-    fun updatePosition() {
-        if (!mutableState.value.playing) return
-        try {
-            mutableState.value = mutableState.value.copy(position = nativePlayer?.position ?: player?.currentPosition ?: 0)
-            if (preferences.bluetoothLyric && bluetoothLine() != lastBluetoothLine) publish()
-        } catch (_: IllegalStateException) { }
+    private fun currentPosition(state: PlayerState): Int {
+        if (state.preparing) return state.position
+        return try { nativePlayer?.position ?: player?.currentPosition ?: state.position }
+        catch (_: IllegalStateException) { state.position }
+    }
+    private fun updatePosition() {
+        val state = mutableState.value
+        if (!state.playing) return
+        mutableState.value = state.copy(position = currentPosition(state))
+        if (preferences.bluetoothLyric && bluetoothLine() != lastBluetoothLine) publish()
+    }
+    internal fun savePlaybackPosition() {
+        val state = mutableState.value
+        saveQueue(if (state.playing) currentPosition(state) else state.position)
     }
     private fun saveQueue(position: Int = mutableState.value.position) {
         if (index !in queue.indices) return
+        lastQueueSaveAt = SystemClock.elapsedRealtime()
         val snapshot = QueueSnapshot(queue.toList(), index, if (preferences.savePlayTime) position.coerceAtLeast(0) else 0)
         mutableQueue.value = snapshot
         val revision = queueStore.nextRevision()
@@ -1021,6 +1033,7 @@ class PlaybackService : Service() {
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2)).build()
     }
     override fun onDestroy() {
+        savePlaybackPosition()
         unregisterReceiver(noisyReceiver)
         unregisterReceiver(downloadedCoverReceiver)
         scope.cancel()
@@ -1034,6 +1047,7 @@ class PlaybackService : Service() {
         super.onDestroy()
     }
     companion object {
+        private const val POSITION_SAVE_INTERVAL_MS = 5_000L
         private const val SEEK_RESTART_DELAY_MS = 2_500L
         private const val SEEK_IDLE_TIMEOUT_MS = 12_000L
         private const val SEEK_MAX_WAIT_MS = 24_000L

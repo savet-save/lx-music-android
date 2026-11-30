@@ -11,6 +11,7 @@ import cn.toside.music.nativeapp.data.DownloadFiles
 import cn.toside.music.nativeapp.data.LegacyBackup
 import cn.toside.music.nativeapp.data.Playlist
 import cn.toside.music.nativeapp.data.Playlists
+import cn.toside.music.nativeapp.data.QueueStore
 import cn.toside.music.nativeapp.data.Song
 import cn.toside.music.nativeapp.lyrics.LyricLine
 import cn.toside.music.nativeapp.lyrics.Lyrics
@@ -143,9 +144,12 @@ class PlaybackSettingsTest {
             assertNull(player.state.value.error)
             assertTrue(player.state.value.playing)
         }
-        suspend fun restart() {
+        suspend fun restart(pausePlayback: Boolean = true) {
             val previous = player
-            main { player.pause(); activity.finish() }
+            main {
+                if (pausePlayback) player.pause()
+                activity.finish()
+            }
             context.stopService(Intent(context, PlaybackService::class.java))
             waitFor { activity.isDestroyed && (field(previous, "scope") as CoroutineScope).coroutineContext[Job]!!.isCompleted }
             activity = open(); bind()
@@ -281,6 +285,52 @@ class PlaybackSettingsTest {
             fixture.restart()
             waitFor { fixture.player.state.value.playing }
             assertEquals(fixture.song, fixture.player.state.value.song)
+        }
+    }
+    @Test fun backgroundingRemovingTaskAndStoppingServiceCheckpointPlaybackProgress() = runBlocking {
+        withPlayback { fixture ->
+            fixture.play()
+            val store = QueueStore.get(context)
+
+            waitFor { fixture.player.state.value.position >= 500 }
+            val beforeBackground = fixture.player.state.value.position
+            main { assertTrue(fixture.activity.moveTaskToBack(true)) }
+            waitFor { field(fixture.activity, "service") == null }
+            val backgroundPosition = requireNotNull(store.load()).position
+            assertTrue(backgroundPosition >= beforeBackground)
+
+            waitFor { fixture.player.state.value.position >= backgroundPosition + 400 }
+            val beforeRemoval = fixture.player.state.value.position
+            main { fixture.activity.finishAndRemoveTask() }
+            withTimeout(2_000) {
+                while ((fixture.player.queueState.value?.position ?: 0) < beforeRemoval) delay(40)
+            }
+            val removedPosition = requireNotNull(store.load()).position
+            assertTrue(removedPosition >= beforeRemoval)
+            assertTrue(fixture.player.state.value.playing)
+
+            waitFor { fixture.player.state.value.position >= removedPosition + 400 }
+            val beforeShutdown = fixture.player.state.value.position
+            fixture.restart(pausePlayback = false)
+            val restored = fixture.player.state.value
+            assertEquals(fixture.song, restored.song)
+            assertTrue(restored.position >= beforeShutdown)
+            assertFalse(restored.playing)
+        }
+    }
+    @Test fun pausingSavesPositionBeforeServiceShutdownAndRestoresItOnRestart() = runBlocking {
+        withPlayback { fixture ->
+            fixture.play()
+            waitFor { fixture.player.state.value.position >= 500 }
+            main { fixture.player.pause() }
+            val pausedPosition = fixture.player.state.value.position
+            assertTrue(pausedPosition >= 500)
+            assertEquals(pausedPosition, QueueStore.get(context).load()?.position)
+
+            fixture.restart(pausePlayback = false)
+            assertEquals(fixture.song, fixture.player.state.value.song)
+            assertEquals(pausedPosition, fixture.player.state.value.position)
+            assertFalse(fixture.player.state.value.playing)
         }
     }
     @Test fun audioOffloadPreferenceFallsBackForPcmAndKeepsPauseSpeedAndSeek() = runBlocking {

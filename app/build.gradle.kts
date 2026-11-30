@@ -38,6 +38,7 @@ val mdxModelSpec = Properties().apply {
     rootProject.file("gradle/mdx-model.properties").inputStream().use(::load)
 }
 val bundledMdxModel = providers.gradleProperty("nativeBundledMdxModel")
+val releaseSmokeTest = providers.gradleProperty("nativeReleaseSmokeTest").map { it.toBooleanStrict() }.orElse(false)
 val stageMdxModel = tasks.register<StageMdxModel>("stageMdxModel") {
     model.fileProvider(bundledMdxModel.map { rootProject.file(it) })
     fileName.set(mdxModelSpec.getProperty("file"))
@@ -55,6 +56,8 @@ val releaseSigningValues = listOf("NATIVE_STORE_PASSWORD", "NATIVE_KEY_ALIAS", "
 val releaseKeystore = rootProject.file(
     localProperties.getProperty("NATIVE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() } ?: "NewKeyStrore.jks"
 )
+val onnxRuntimeVersion = "1.29.0"
+val onnxRuntimeOnline = providers.gradleProperty("nativeOnnxRuntimeOnline").map { it.toBooleanStrict() }.orElse(false)
 val onnxRuntime = configurations.create("onnxRuntime") { isTransitive = false }
 val onnxRuntimeDir = layout.buildDirectory.dir("generated/onnxruntime")
 val extractOnnxRuntime = tasks.register<Sync>("extractOnnxRuntime") {
@@ -98,6 +101,7 @@ android {
         versionCode = providers.gradleProperty("nativeVersionCode").get().toInt().also { require(it > 0) }
         versionName = providers.gradleProperty("nativeVersionName").get().also { require(it.matches(Regex("\\d+\\.\\d+\\.\\d+"))) }
         testInstrumentationRunner = "cn.toside.music.nativeapp.NativeTestRunner"
+        resValue("string", "onnx_runtime_version", onnxRuntimeVersion)
         // The universal APK also includes the x86 QuickJS libraries from its AAR.
         // Build every matching encoder ABI even when separate ARM APKs are requested.
         externalNativeBuild {
@@ -124,6 +128,23 @@ android {
         initWith(buildTypes.getByName("release"))
         matchingFallbacks += "release"
     }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
+    if (releaseSmokeTest.get()) {
+        buildTypes.create("releaseSmoke") {
+            initWith(buildTypes.getByName("release"))
+            applicationIdSuffix = ".releasesmoke"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+        testBuildType = "releaseSmoke"
+        defaultConfig.testInstrumentationRunner = "cn.toside.music.nativeapp.ReleaseSmokeTest"
+        sourceSets.getByName("androidTest").setRoot("src/releaseSmokeTest")
+        sourceSets.getByName("androidTest").assets.srcDir("src/androidTest/assets")
+    }
     splits.abi {
         isEnable = providers.gradleProperty("nativeSplitApks").map { it.toBooleanStrict() }.orElse(false).get()
         reset()
@@ -143,6 +164,10 @@ androidComponents {
         variant.enable = bundledMdxModel.isPresent
     }
     onVariants { variant ->
+        if (variant.buildType == "release" || variant.buildType == "releaseSmoke") {
+            // Compress the downloadable APK. Android extracts these libraries during installation.
+            variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        }
         val editionSuffix = when (variant.buildType) {
             "release" -> ""
             "modelRelease" -> {
@@ -183,7 +208,11 @@ tasks.matching {
 }
 
 dependencies {
-    add(onnxRuntime.name, "com.microsoft.onnxruntime:onnxruntime-android:1.22.0@aar")
+    if (onnxRuntimeOnline.get()) {
+        add(onnxRuntime.name, "com.microsoft.onnxruntime:onnxruntime-android:$onnxRuntimeVersion@aar")
+    } else {
+        add(onnxRuntime.name, files(rootProject.file("third_party/onnxruntime/onnxruntime-android-$onnxRuntimeVersion.aar")))
+    }
     implementation(libs.jaudiotagger)
     implementation(libs.androidx.core)
     implementation(libs.androidx.fragment.ktx)
@@ -195,6 +224,10 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.datasource.okhttp)
     testImplementation(libs.junit)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.androidx.test.junit)
+    if (releaseSmokeTest.get()) {
+        androidTestImplementation(libs.junit)
+    } else {
+        androidTestImplementation(libs.androidx.test.runner)
+        androidTestImplementation(libs.androidx.test.junit)
+    }
 }

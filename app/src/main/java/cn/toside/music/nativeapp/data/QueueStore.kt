@@ -62,5 +62,13 @@ class QueueStore(context: Context) {
             QueueSnapshot(songs, index, json.optInt("position").coerceAtLeast(0))
         }
     }
-    companion object { private const val MAX_SIZE = 10 * 1024 * 1024 }
+    companion object {
+        private const val MAX_SIZE = 10 * 1024 * 1024
+        @Volatile private var instance: QueueStore? = null
+
+        // A recreated service must wait for the previous service's pending writes before loading.
+        internal fun get(context: Context): QueueStore = instance ?: synchronized(this) {
+            instance ?: QueueStore(context.applicationContext).also { instance = it }
+        }
+    }
 }

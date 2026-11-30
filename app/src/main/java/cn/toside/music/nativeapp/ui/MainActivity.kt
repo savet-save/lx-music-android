@@ -397,6 +397,7 @@ class MainActivity : FragmentActivity() {
         artworkJob?.cancel()
         sourceUpdateJob?.cancel()
         suggestionJob?.cancel()
+        service?.savePlaybackPosition()
         if (bound) { unbindService(connection); bound = false; service = null }
         syncObserverJob?.cancel(); playlistChangesJob?.cancel()
         if (syncBound) { unbindService(syncConnection); syncBound = false; syncService = null }
