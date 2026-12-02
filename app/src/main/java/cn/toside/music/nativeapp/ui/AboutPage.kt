@@ -1,9 +1,11 @@
 package cn.toside.music.nativeapp.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.text.format.Formatter
 import android.view.Gravity
@@ -85,6 +87,18 @@ internal fun checkNativeUpdatesOnStartup(activity: Activity, scope: CoroutineSco
     }
 }
 
+internal fun showUpdateMeteredDialog(activity: Activity, release: NativeRelease, start: (Boolean) -> Unit): AlertDialog {
+    val message = if (release.size > 0) activity.getString(R.string.update_metered_size,
+        Formatter.formatShortFileSize(activity, release.size)) else activity.getString(R.string.update_metered_unknown)
+    return AlertDialog.Builder(activity)
+        .setTitle(R.string.update_metered_title)
+        .setMessage(message)
+        .setNeutralButton(android.R.string.cancel, null)
+        .setNegativeButton(R.string.update_wait_unmetered) { _, _ -> start(false) }
+        .setPositiveButton(R.string.update_continue_download) { _, _ -> start(true) }
+        .show()
+}
+
 internal class AboutPage(
     private val activity: Activity,
     parentScope: CoroutineScope,
@@ -100,6 +114,7 @@ internal class AboutPage(
     private var available: NativeRelease? = null
     private var busy = false
     private var transferNotice: String? = null
+    private var networkDialog: AlertDialog? = null
     private val status = label("").apply { tag = "update-status"; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     private val notes = label("").apply { tag = "update-notes"; setTextIsSelectable(true) }
     private val releasePage = button(R.string.ui_bac19e2d086b) { open(available?.url ?: NativeReleases.PAGE) }.apply { tag = "update-release-page" }
@@ -180,8 +195,18 @@ internal class AboutPage(
             finally { check.isEnabled = true }
         }
     }
-    private fun begin(release: NativeRelease) = transfer {
-        withContext(Dispatchers.IO) { updates.start(release) }
+    private fun begin(release: NativeRelease) {
+        if (busy || networkDialog != null) return
+        val network = activity.getSystemService(ConnectivityManager::class.java)!!
+        if (network.activeNetwork == null || !network.isActiveNetworkMetered) {
+            startDownload(release, allowMetered = false)
+            return
+        }
+        networkDialog = showUpdateMeteredDialog(activity, release) { allowMetered -> startDownload(release, allowMetered) }
+            .apply { setOnDismissListener { networkDialog = null } }
+    }
+    private fun startDownload(release: NativeRelease, allowMetered: Boolean) = transfer {
+        withContext(Dispatchers.IO) { updates.start(release, allowMetered) }
     }
     private fun cancel() = transfer {
         withContext(Dispatchers.IO) { updates.cancel() }
@@ -210,16 +235,30 @@ internal class AboutPage(
             if (busy) return
             val active = value?.status in setOf(DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED)
             download.isEnabled = available?.apkUrl != null && !active
+            val canResume = value?.status == DownloadManager.STATUS_FAILED && value.current > 0 &&
+                available?.let(value.download::matches) == true
+            val action = activity.getString(if (canResume) R.string.update_resume else R.string.update_download)
+            if (download.text != action) download.text = action
             install.isEnabled = value?.status == DownloadManager.STATUS_SUCCESSFUL
             cancel.isEnabled = value != null || updates.saved() != null
             install.visibility = if (install.isEnabled) View.VISIBLE else View.GONE
             cancel.visibility = if (cancel.isEnabled) View.VISIBLE else View.GONE
             transferStatus.text = transferNotice ?: when (value?.status) {
                 DownloadManager.STATUS_SUCCESSFUL -> activity.getString(R.string.update_ready)
-                DownloadManager.STATUS_FAILED -> activity.getString(R.string.update_download_error, value.reason)
-                DownloadManager.STATUS_RUNNING -> activity.getString(R.string.update_progress, Formatter.formatShortFileSize(activity, value.current.coerceAtLeast(0)), Formatter.formatShortFileSize(activity, value.total.coerceAtLeast(0)))
+                DownloadManager.STATUS_FAILED -> if (canResume) activity.getString(R.string.update_saved_partial,
+                    Formatter.formatShortFileSize(activity, value.current)) else activity.getString(R.string.update_download_error, value.reason)
+                DownloadManager.STATUS_RUNNING -> {
+                    val current = Formatter.formatShortFileSize(activity, value.current.coerceAtLeast(0))
+                    if (value.total > 0) activity.getString(R.string.update_progress, current, Formatter.formatShortFileSize(activity, value.total))
+                    else activity.getString(R.string.update_progress_unknown, current)
+                }
                 null -> ""
-                else -> activity.getString(R.string.update_waiting)
+                else -> {
+                    val network = activity.getSystemService(ConnectivityManager::class.java)!!
+                    val waitingForUnmetered = value.download.apkUrl != null && !value.download.allowMetered &&
+                        (network.activeNetwork == null || network.isActiveNetworkMetered)
+                    activity.getString(if (waitingForUnmetered) R.string.update_waiting_unmetered else R.string.update_waiting)
+                }
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { transferStatus.text = activity.getString(R.string.update_failed, e.localizedMessage.orEmpty()) }
@@ -238,7 +277,7 @@ internal class AboutPage(
         text = activity.getString(title); isAllCaps = false; setTextColor(palette.primary); background = styles.touch()
         minHeight = styles.dp(48); setOnClickListener { action() }
     }
-    override fun close() { work.cancel() }
+    override fun close() { networkDialog?.dismiss(); work.cancel() }
 }
 
 internal fun diagnosticsContent(activity: Activity, scope: CoroutineScope, content: LinearLayout, export: () -> Unit) {

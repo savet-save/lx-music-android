@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
+import android.os.Environment
 import android.os.SystemClock
 import android.text.format.Formatter
 import android.view.View
@@ -32,7 +33,9 @@ import cn.toside.music.nativeapp.player.AudioStreamCache
 import cn.toside.music.nativeapp.player.PlaybackService
 import cn.toside.music.nativeapp.source.SourceHttpFixture
 import cn.toside.music.nativeapp.update.NativeRelease
+import cn.toside.music.nativeapp.update.NativeUpdates
 import kotlinx.coroutines.*
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -444,6 +447,60 @@ class SettingsFragmentTest {
             stream.remove(playbackKey)
             stream.removeSong(AudioStreamCache.key(song, ""))
             directory.deleteRecursively()
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun cachePageReportsAndClearsUpdateApksAndPartialFiles() {
+        val activity = start()
+        val context = instrumentation.targetContext
+        val updates = NativeUpdates(context)
+        val downloads = context.filesDir.resolve("update-downloads")
+        val legacy = requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)).resolve("updates")
+        val artwork = context.cacheDir.resolve("artwork/update-cache-test")
+        val cacheFiles = listOf(downloads.resolve("12.apk"), downloads.resolve("12/download.part"),
+            downloads.resolve("12/validator"), context.filesDir.resolve("updates/" + "b".repeat(64) + ".apk"),
+            context.filesDir.resolve("updates/incoming-test.apk.new"), legacy.resolve("native-v99.0.0.apk"))
+        val preferences = context.getSharedPreferences("native-updates", android.content.Context.MODE_PRIVATE)
+        try {
+            updates.cancel()
+            (cacheFiles + artwork).forEach { file ->
+                file.parentFile!!.mkdirs()
+                file.writeBytes(ByteArray(4096))
+            }
+            val download = JSONObject().put("id", 12).put("version", "99.0.0").put("apkUrl", "https://example.test/update.apk")
+            assertTrue(preferences.edit().putString("download", download.toString()).commit())
+            assertNotNull(updates.saved())
+            instrumentation.runOnMainSync { activity.openSettings("cache") }
+            val page = settings(activity).requireView()
+            fun checkUsage(bytes: Long) {
+                val expected = activity.getString(R.string.update_cache_usage, Formatter.formatShortFileSize(activity, bytes))
+                await { page.findViewWithTag<TextView>("settings-cache-usage").text.lineSequence().last() == expected }
+            }
+            checkUsage(cacheFiles.sumOf(File::length))
+
+            fun dialogButton(id: Int) = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull {
+                it.findViewById<View>(id)?.takeIf(View::isShown)
+            }
+            fun tapClear() = instrumentation.runOnMainSync {
+                assertTrue(page.findViewWithTag<View>("settings-clear-update-cache").performClick())
+            }
+            tapClear()
+            await { dialogButton(android.R.id.button2) != null }
+            instrumentation.runOnMainSync { dialogButton(android.R.id.button2)!!.performClick() }
+            assertTrue(cacheFiles.all(File::exists))
+
+            tapClear()
+            await { dialogButton(android.R.id.button1) != null }
+            instrumentation.runOnMainSync { dialogButton(android.R.id.button1)!!.performClick() }
+            checkUsage(0)
+            assertTrue(cacheFiles.none(File::exists))
+            assertNull(updates.saved())
+            assertTrue(artwork.isFile)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            updates.cancel()
+            artwork.delete()
         }
     }
 

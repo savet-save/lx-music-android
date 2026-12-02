@@ -4,6 +4,7 @@ import cn.toside.music.nativeapp.R
 
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.job.JobScheduler
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -24,71 +25,149 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
+import kotlin.random.Random
 
-internal data class UpdateDownload(val id: Long, val version: String, val size: Long, val digest: String?, val withModel: Boolean = false)
+internal data class UpdateDownload(
+    val id: Long, val version: String, val size: Long, val digest: String?, val withModel: Boolean,
+    val apkUrl: String? = null, val allowMetered: Boolean = false,
+) {
+    fun matches(release: NativeRelease): Boolean = apkUrl != null && apkUrl == release.apkUrl && version == release.version &&
+        size == release.size && digest == release.digest && withModel == release.withModel
+}
 internal data class UpdateProgress(val download: UpdateDownload, val status: Int, val current: Long, val total: Long, val reason: Int = 0)
 class UpdateFileProvider : FileProvider()
 
-/** DownloadManager owns the transfer across Activity/process restarts. Installation always uses the system UI. */
 internal class NativeUpdates(private val context: Context) {
-    private val manager = requireNotNull(context.getSystemService(DownloadManager::class.java))
+    private val manager by lazy { requireNotNull(context.getSystemService(DownloadManager::class.java)) }
+    private val jobs = requireNotNull(context.getSystemService(JobScheduler::class.java))
     private val preferences = context.getSharedPreferences("native-updates", Context.MODE_PRIVATE)
     private val privateDirectory = File(context.filesDir, "updates")
+    private val downloadDirectory = File(context.filesDir, "update-downloads")
     private val withModel by lazy { NativeReleases.hasBundledModel(context) }
-    private fun file(version: String): File {
-        require(version.matches(Regex("\\d{1,5}\\.\\d{1,5}\\.\\d{1,5}")))
-        return File(requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)), "updates/native-v$version.apk")
+    private fun legacyDirectory(): File? = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.resolve("updates")
+    private fun legacyApks(): List<File> =
+        legacyDirectory()?.listFiles()?.filter { it.isFile && LEGACY_APK_PATTERN.matches(it.name) }.orEmpty()
+
+    private fun file(download: UpdateDownload): File = if (download.apkUrl != null) {
+        File(downloadDirectory, "${download.id}.apk")
+    } else {
+        File(requireNotNull(legacyDirectory()), "native-v${download.version}.apk")
     }
+
     fun saved(): UpdateDownload? = runCatching {
         val json = JSONObject(preferences.getString("download", null) ?: return@runCatching null)
         UpdateDownload(json.getLong("id"), json.getString("version"), json.optLong("size"),
-            json.optString("digest").takeIf { it.isNotBlank() && it != "null" }, json.optBoolean("withModel"))
-            .also { require(it.id > 0); file(it.version) }
+            json.optString("digest").takeIf { it.isNotBlank() && it != "null" }, json.optBoolean("withModel"),
+            json.optString("apkUrl").takeIf { it.isNotBlank() }, json.optBoolean("allowMetered"))
+            .also { require(it.id > 0 && it.version.matches(VERSION_PATTERN) && it.size in 0..MAX_BYTES) }
     }.getOrNull()
-    fun start(release: NativeRelease): UpdateDownload {
+    fun start(release: NativeRelease, allowMetered: Boolean = false): UpdateDownload = synchronized(lock) {
         require(release.size in 0..MAX_BYTES)
+        require(release.version.matches(VERSION_PATTERN))
         val url = release.apkUrl ?: error(context.getString(R.string.update_no_apk))
         check(release.withModel == withModel) { context.getString(R.string.update_edition_invalid) }
-        cancel()
-        val target = file(release.version); target.parentFile?.mkdirs(); check(!target.exists() || target.delete())
-        val request = DownloadManager.Request(Uri.parse(url)).setTitle(context.getString(R.string.update_download_title, release.version))
-            .setMimeType("application/octet-stream").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "updates/${target.name}")
-        val id = manager.enqueue(request)
-        val download = UpdateDownload(id, release.version, release.size, release.digest, release.withModel)
-        val state = JSONObject().put("id", id).put("version", release.version).put("size", release.size)
-            .put("digest", release.digest).put("withModel", release.withModel)
-        if (!preferences.edit().putString("download", state.toString()).commit()) {
-            manager.remove(id); error(context.getString(R.string.update_save_failed))
+        val previous = saved()?.takeIf { it.matches(release) && !file(it).isFile }
+        if (previous != null && isQueued(previous.id)) return previous
+        if (previous == null) cancel()
+        val download = previous?.copy(allowMetered = allowMetered) ?: UpdateDownload(Random.nextLong(1, Long.MAX_VALUE),
+            release.version, release.size, release.digest, release.withModel, url, allowMetered)
+        val state = JSONObject().put("id", download.id).put("version", download.version).put("size", download.size)
+            .put("digest", download.digest).put("withModel", download.withModel).put("apkUrl", url).put("allowMetered", allowMetered)
+        check(preferences.edit().putString("download", state.toString()).remove("download-error").commit()) {
+            context.getString(R.string.update_save_failed)
         }
-        return download
+        val resume = partial(download).resume(download.size)
+        val remaining = if (resume != null) resume.total - resume.offset else download.size
+        check(jobs.schedule(UpdateDownloadJob.request(context, download, remaining)) == JobScheduler.RESULT_SUCCESS) {
+            context.getString(R.string.update_schedule_failed)
+        }
+        download
     }
-    fun progress(): UpdateProgress? {
+    fun progress(): UpdateProgress? = synchronized(lock) {
         val download = saved() ?: return null
-        @Suppress("DEPRECATION") val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-        if (download.withModel != withModel || NativeReleases.compare(download.version, installed) <= 0) { cancel(); return null }
-        return manager.query(DownloadManager.Query().setFilterById(download.id))?.use { cursor ->
+        if (!isCurrentEditionAndNewer(download)) { cancel(); return null }
+        if (download.apkUrl != null) {
+            val target = file(download)
+            if (target.isFile) return UpdateProgress(download, DownloadManager.STATUS_SUCCESSFUL, target.length(), target.length())
+            inProgress?.takeIf { it.download.id == download.id }?.let { return it }
+            val resume = partial(download).resume(download.size)
+            val status = if (isQueued(download.id)) DownloadManager.STATUS_PENDING else DownloadManager.STATUS_FAILED
+            return UpdateProgress(download, status, resume?.offset ?: 0, resume?.total ?: download.size,
+                preferences.getInt("download-error", DownloadManager.ERROR_UNKNOWN))
+        }
+        manager.query(DownloadManager.Query().setFilterById(download.id))?.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
             fun number(name: String) = cursor.getLong(cursor.getColumnIndexOrThrow(name))
             UpdateProgress(download, number(DownloadManager.COLUMN_STATUS).toInt(), number(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
                 number(DownloadManager.COLUMN_TOTAL_SIZE_BYTES), number(DownloadManager.COLUMN_REASON).toInt())
         }?.also { if (it.current > MAX_BYTES || it.total > MAX_BYTES) { cancel(); error(context.getString(R.string.update_size_invalid)) } }
     }
-    fun cancel() {
-        saved()?.let { manager.remove(it.id) }
-        privateDirectory.listFiles()?.filter { it.name.matches(Regex("[a-f0-9]{64}\\.apk")) && it.canonicalFile.parentFile == privateDirectory.canonicalFile }?.forEach { it.delete() }
-        check(preferences.edit().remove("download").commit()) { context.getString(R.string.update_save_failed) }
+    fun cacheBytes(): Long = synchronized(lock) {
+        downloadDirectory.walkTopDown().filter(File::isFile).sumOf(File::length) +
+            privateDirectory.walkTopDown().filter(File::isFile).sumOf(File::length) +
+            legacyApks().sumOf(File::length)
     }
-    suspend fun verify(download: UpdateDownload): File = withContext(Dispatchers.IO) {
+
+    fun cancel() = synchronized(lock) {
+        val download = saved()
+        check(preferences.edit().remove("download").remove("download-error").commit()) { context.getString(R.string.update_save_failed) }
+        if (download != null && download.apkUrl == null) manager.remove(download.id)
+        jobs.cancel(UpdateDownloadJob.ID)
+        inProgress = null
+        val downloadsCleared = downloadDirectory.deleteRecursively()
+        val installCopiesCleared = privateDirectory.deleteRecursively()
+        val legacyApksCleared = legacyApks().map { it.delete() || !it.exists() }.all { it }
+        check(downloadsCleared && installCopiesCleared && legacyApksCleared) { context.getString(R.string.update_cache_clear_failed) }
+    }
+
+    fun pending(id: Long): UpdateDownload? = synchronized(lock) {
+        saved()?.takeIf { it.id == id && it.apkUrl != null && !file(it).isFile && isCurrentEditionAndNewer(it) }
+    }
+
+    private fun isQueued(id: Long): Boolean = jobs.getPendingJob(UpdateDownloadJob.ID)?.extras?.getLong(UpdateDownloadJob.DOWNLOAD_ID) == id
+
+    private fun partial(download: UpdateDownload) = PartialUpdate(File(downloadDirectory, download.id.toString()))
+
+    fun beginTransfer(download: UpdateDownload): PartialUpdate = synchronized(lock) {
         require(saved()?.id == download.id) { context.getString(R.string.update_expired) }
+        val partial = partial(download)
+        check(partial.directory.isDirectory || partial.directory.mkdirs()) { context.getString(R.string.update_save_failed) }
+        partial
+    }
+
+    fun reportProgress(download: UpdateDownload, current: Long, total: Long) = synchronized(lock) {
+        if (saved()?.id == download.id) inProgress = UpdateProgress(download, DownloadManager.STATUS_RUNNING, current, total)
+    }
+
+    fun finishTransfer(download: UpdateDownload, partial: PartialUpdate) = synchronized(lock) {
+        require(saved()?.id == download.id) { context.getString(R.string.update_expired) }
+        check(partial.file.renameTo(file(download))) { context.getString(R.string.update_save_failed) }
+        partial.directory.deleteRecursively()
+    }
+
+    fun endTransfer(downloadId: Long, reason: Int? = null) = synchronized(lock) {
+        if (inProgress?.download?.id == downloadId) inProgress = null
+        if (reason != null && saved()?.id == downloadId) preferences.edit().putInt("download-error", reason).apply()
+    }
+
+    private fun isCurrentEditionAndNewer(download: UpdateDownload): Boolean {
+        @Suppress("DEPRECATION") val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        return download.withModel == withModel && NativeReleases.compare(download.version, installed) > 0
+    }
+
+    suspend fun verify(download: UpdateDownload): File = withContext(Dispatchers.IO) {
         check(download.withModel == withModel) { context.getString(R.string.update_edition_invalid) }
-        val file = file(download.version)
-        check(file.isFile && file.length() in 1..MAX_BYTES && (download.size == 0L || file.length() == download.size)) { context.getString(R.string.update_size_invalid) }
-        privateDirectory.mkdirs()
+        val file = file(download)
         val staged = AtomicFile(File(privateDirectory, "incoming-${UUID.randomUUID()}.apk"))
         try {
             val digest = MessageDigest.getInstance("SHA-256"); var total = 0L
-            val output = staged.startWrite()
+            val output = synchronized(lock) {
+                require(saved()?.id == download.id) { context.getString(R.string.update_expired) }
+                check(file.isFile && file.length() in 1..MAX_BYTES && (download.size == 0L || file.length() == download.size)) {
+                    context.getString(R.string.update_size_invalid)
+                }
+                staged.startWrite()
+            }
             try {
                 file.inputStream().use { input ->
                     val buffer = ByteArray(64 * 1024)
@@ -105,10 +184,12 @@ internal class NativeUpdates(private val context: Context) {
             if (download.digest != null) check("sha256:$hash".equals(download.digest, ignoreCase = true)) { context.getString(R.string.update_hash_invalid) }
             // Parse and install the same immutable private copy, never the externally writable download.
             verifyArchive(context, staged.baseFile, download.version)
-            check(saved()?.id == download.id) { context.getString(R.string.update_expired) }
-            val committed = File(privateDirectory, "$hash.apk")
-            check(committed.isFile || staged.baseFile.renameTo(committed)) { context.getString(R.string.update_save_failed) }
-            committed
+            synchronized(lock) {
+                check(saved()?.id == download.id) { context.getString(R.string.update_expired) }
+                val committed = File(privateDirectory, "$hash.apk")
+                check(committed.isFile || staged.baseFile.renameTo(committed)) { context.getString(R.string.update_save_failed) }
+                committed
+            }
         } finally { staged.delete() }
     }
     suspend fun install(activity: Activity, download: UpdateDownload): Boolean {
@@ -126,6 +207,10 @@ internal class NativeUpdates(private val context: Context) {
     }
     companion object {
         internal const val MAX_BYTES = 512L * 1024 * 1024
+        private val VERSION_PATTERN = Regex("\\d{1,5}\\.\\d{1,5}\\.\\d{1,5}")
+        private val LEGACY_APK_PATTERN = Regex("native-v${VERSION_PATTERN.pattern}\\.apk")
+        private val lock = Any()
+        private var inProgress: UpdateProgress? = null
         @Suppress("DEPRECATION")
         internal fun verifyArchive(context: Context, file: File, version: String) {
             val manager = context.packageManager

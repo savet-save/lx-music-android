@@ -1,6 +1,7 @@
 package cn.toside.music.nativeapp.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -538,8 +539,10 @@ internal class SettingsPage(
         fun size(bytes: Long) = Formatter.formatShortFileSize(activity, bytes)
         suspend fun updateSize() {
             val audio = cache.audioUsage()
-            status.text = activity.getString(R.string.ui_31b0dd704fee, size(audio.playbackBytes), size(audio.karaokeBytes),
+            val mediaUsage = activity.getString(R.string.ui_31b0dd704fee, size(audio.playbackBytes), size(audio.karaokeBytes),
                 size(cache.resourceBytes()), size(cache.lyricBytes()))
+            val updateUsage = activity.getString(R.string.update_cache_usage, size(cache.updateBytes()))
+            status.text = "$mediaUsage\n$updateUsage"
         }
         fun updateAfter(block: suspend () -> Unit) {
             scope.launch {
@@ -562,6 +565,14 @@ internal class SettingsPage(
         clear(R.string.ui_26cc8d0af3e5, cache::clearPlayback).tag = "settings-clear-playback-cache"
         clear(R.string.karaoke_cache_clear, cache::clearKaraoke).tag = "settings-clear-karaoke-cache"
         clear(R.string.ui_a84c68e6881a) { cache.clearLyrics(); refresh() }
+        action(text(R.string.update_cache_clear)) {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.update_cache_clear)
+                .setMessage(R.string.update_cache_clear_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.update_cache_clear) { _, _ -> updateAfter(cache::clearUpdates) }
+                .show()
+        }.tag = "settings-clear-update-cache"
         val matches = note(activity.getString(R.string.matching_cache_count, player()?.matchingCacheCount ?: 0))
         action(text(R.string.matching_cache_clear)) { player()?.clearMatchingCache(); matches.text = activity.getString(R.string.matching_cache_count, player()?.matchingCacheCount ?: 0) }
         action(text(R.string.ui_e4272bc9fe9f)) { scope.launch {
