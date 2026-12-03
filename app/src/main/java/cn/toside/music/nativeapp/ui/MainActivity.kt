@@ -1823,6 +1823,9 @@ class MainActivity : FragmentActivity() {
         if (service == null || hasOverlayBackStackEntry(PlayerDetailFragment.TAG)) return
         if (supportFragmentManager.isStateSaved) { pendingPlayerOpen = true; return }
         hidePageKeyboard(); playlistDrawer?.close(false)
+        suggestionJob?.cancel()
+        (search as? AutoCompleteTextView)?.dismissDropDown()
+        search.clearFocus()
         val fragment = PlayerDetailFragment()
         supportFragmentManager.beginTransaction().setReorderingAllowed(true)
             .setCustomAnimations(R.animator.player_enter, R.animator.player_exit, R.animator.player_enter, R.animator.player_exit)

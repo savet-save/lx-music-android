@@ -89,6 +89,24 @@ class SearchPageTest {
         }
         fail("Fixture search did not complete")
     }
+    @Test
+    fun playerDetailsTakeFocusFromRetainedSearch() = Fixture().use { fixture ->
+        val activity = fixture.activity
+        awaitUi("Playback service did not bind") { activity.settingsPlayer() != null }
+        instrumentation.runOnMainSync {
+            val search = field(activity, "search") as View
+            assertTrue(search.requestFocus())
+            invoke(activity, "showPlayerDetails")
+        }
+        awaitUi("Player details did not take focus from search") {
+            val search = field(activity, "search") as View
+            search.hasFocus() == false && activity.playerFragment()?.view?.hasFocus() == true
+        }
+        instrumentation.runOnMainSync {
+            activity.closePlayerDetails()
+            assertTrue((field(activity, "search") as View).requestFocus())
+        }
+    }
     private fun awaitUi(message: String = "Timed out waiting for search layout", check: () -> Boolean) {
         repeat(200) {
             var ready = false

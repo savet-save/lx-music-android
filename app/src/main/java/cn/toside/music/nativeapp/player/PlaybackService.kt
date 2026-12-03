@@ -103,6 +103,7 @@ class PlaybackService : Service() {
     internal val queueState: StateFlow<QueueSnapshot?> = mutableQueue
     private var foreground = false
     private var resumeOnFocus = false
+    private var focusVolumeMultiplier = 1f
     private val playWhenReady get() = mutableState.value.playRequested
     private var pendingSeek: Int? = null
     private data class Seek(var target: Int, var refreshed: Boolean = false)
@@ -136,12 +137,19 @@ class PlaybackService : Service() {
     private var mode = PlayMode.LIST_LOOP
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (preferences.handleAudioFocus) when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> { resumeOnFocus = false; pause() }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pause()
+                setFocusVolumeMultiplier(1f)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 resumeOnFocus = resumeOnFocus || playWhenReady
                 pausePlayback()
             }
-            AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocus) { resumeOnFocus = false; resume() }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setFocusVolumeMultiplier(0.2f)
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                setFocusVolumeMultiplier(1f)
+                if (resumeOnFocus) { resumeOnFocus = false; resume() }
+            }
         }
     }
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -331,7 +339,11 @@ class PlaybackService : Service() {
         desktopLyrics.render(state.value, lyricState.value); publish()
     }
     internal fun refreshPreferences() {
-        if (!preferences.handleAudioFocus) { resumeOnFocus = false; focusRequest?.let { audio.abandonAudioFocusRequest(it) } }
+        if (!preferences.handleAudioFocus) {
+            resumeOnFocus = false
+            focusRequest?.let { audio.abandonAudioFocusRequest(it) }
+            setFocusVolumeMultiplier(1f)
+        }
         else if (state.value.playing && !requestFocus()) pause()
         refreshLyricPreferences()
         scope.launch { withContext(Dispatchers.IO) { AudioStreamCache.existing()?.updateLimit(preferences.audioCacheBytes) } }
@@ -442,10 +454,19 @@ class PlaybackService : Service() {
     }
     fun setVolume(value: Float) {
         require(value.isFinite() && value in 0f..1f) { message(R.string.playback_volume_range) }
-        if (!mutableState.value.preparing && mutableState.value.error == null) player?.setVolume(value, value)
-        nativePlayer?.volume(value)
+        applyPlaybackVolume(value)
         settings.setVolume(value)
         mutableState.value = mutableState.value.copy(volume = value)
+    }
+    private fun setFocusVolumeMultiplier(multiplier: Float) {
+        if (focusVolumeMultiplier == multiplier) return
+        focusVolumeMultiplier = multiplier
+        applyPlaybackVolume(state.value.volume)
+    }
+    private fun applyPlaybackVolume(volume: Float) {
+        val outputVolume = volume * focusVolumeMultiplier
+        if (!state.value.preparing && state.value.error == null) player?.setVolume(outputVolume, outputVolume)
+        nativePlayer?.volume(outputVolume)
     }
     internal val equalizerState: EqualizerState? get() = equalizer.state
 
@@ -479,7 +500,8 @@ class PlaybackService : Service() {
     }
     private fun startPlayer(current: MediaPlayer) {
         val state = mutableState.value
-        current.setVolume(state.volume, state.volume)
+        val outputVolume = state.volume * focusVolumeMultiplier
+        current.setVolume(outputVolume, outputVolume)
         applyRate(current, state.playbackRate)
         current.start()
     }
@@ -768,7 +790,7 @@ class PlaybackService : Service() {
         val startAt = pendingSeek ?: position
         pendingSeek = null
         try {
-            current.prepare(uri, key, startAt, state.value.playbackRate, state.value.volume, playWhenReady)
+            current.prepare(uri, key, startAt, state.value.playbackRate, state.value.volume * focusVolumeMultiplier, playWhenReady)
             if (nativePlayer === current && current.preparing) activeSeek?.let { watchSeek(current, it) }
         }
         catch (e: Exception) {
@@ -977,14 +999,17 @@ class PlaybackService : Service() {
         if (!preferences.handleAudioFocus) return true
         val result = if (Build.VERSION.SDK_INT >= 26) {
             val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setOnAudioFocusChangeListener(focusListener).build().also { focusRequest = it }
             audio.requestAudioFocus(request)
         } else {
             @Suppress("DEPRECATION")
             audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
         }
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        setFocusVolumeMultiplier(1f)
+        return true
     }
     // notification() always uses MediaStyle with this active MediaSession's token. Media session
     // notifications are exempt from POST_NOTIFICATIONS, including on Android 13 and later:

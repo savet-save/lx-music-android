@@ -10,12 +10,17 @@ import androidx.fragment.app.Fragment
 class PlayerDetailFragment : Fragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
         (requireActivity() as MainActivity).createPlayerDetailView(
-            savedInstanceState?.takeIf { it.containsKey(LYRICS) }?.getBoolean(LYRICS))
+            savedInstanceState?.takeIf { it.containsKey(LYRICS) }?.getBoolean(LYRICS)).apply {
+            isFocusableInTouchMode = true
+        }
 
     override fun onResume() {
         super.onResume()
         // A cancelled predictive pop can leave the restored view at its last seeked transform.
         view?.apply { alpha = 1f; scaleX = 1f; scaleY = 1f }
+        if (parentFragmentManager.primaryNavigationFragment === this && view?.hasFocus() == false) {
+            view?.requestFocus()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
