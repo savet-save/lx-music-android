@@ -714,7 +714,7 @@ class MainActivity : FragmentActivity() {
                 val location = IntArray(2); getLocationOnScreen(location)
                 val inSearch = ::search.isInitialized && search.visibility == View.VISIBLE &&
                     search.getGlobalVisibleRect(searchBounds) && y + location[1] >= searchBounds.top && y + location[1] <= searchBounds.bottom
-                navigation?.currentDestination?.id !in setOf(R.id.settings_page, R.id.playlist_browser, R.id.downloads_page) &&
+                navigation?.currentDestination?.id !in setOf(R.id.settings_page, R.id.listening_stats_page, R.id.playlist_browser, R.id.downloads_page) &&
                     navigationDrawer?.isOpen != true && playlistDrawer?.isOpen != true && chartsFragment()?.isBoardDrawerOpen != true &&
                     preferences.bool("common.homePageScroll", true) && (!::miniBar.isInitialized || y < miniBar.top) && !inSearch
             }
@@ -1164,6 +1164,7 @@ class MainActivity : FragmentActivity() {
         entry(items, 59657, R.string.ui_27c95ec6b766, 0) { navigateToPage(0) }
         entry(items, 59656, R.string.download_page, 4) { navigateToPage(4) }
         entry(items, 59696, R.string.ui_a9531e47b75d, PAGE_LOCAL) { openLocalPage(true) }
+        entry(items, 59658, R.string.listening_stats_title, R.id.listening_stats_page) { showListeningStats() }
         entry(items, 59655, R.string.settings_title) { showSettings() }
         addView(ScrollView(this@MainActivity).apply { isVerticalScrollBarEnabled = false; addView(items) }, LinearLayout.LayoutParams(-1, 0, 1f))
         entry(this, 59680, R.string.ui_38844b135cf7) { showNavigationActions() }
@@ -1193,6 +1194,7 @@ class MainActivity : FragmentActivity() {
         items.addView(View(this@MainActivity).apply { setBackgroundColor(palette.divider) }, LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(10), dp(16), dp(10), dp(16)) })
         entry(59696, R.string.ui_a9531e47b75d, PAGE_LOCAL) { openLocalPage(true) }
         entry(59687, R.string.ui_727036c7fc2a) { showSyncSettings() }
+        entry(59658, R.string.listening_stats_title, R.id.listening_stats_page) { showListeningStats() }
         entry(59655, R.string.settings_title) { showSettings() }
         entry(59659, R.string.ui_788db1cfec2a) { openSettings("theme") }
         addView(ScrollView(this@MainActivity).apply { isVerticalScrollBarEnabled = false; addView(items) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1207,7 +1209,19 @@ class MainActivity : FragmentActivity() {
         addView(more, LinearLayout.LayoutParams(-1, dp(48)))
     }
     private fun updateNavigationSelection() {
-        val current = when { navigation?.currentDestination?.id == R.id.downloads_page -> 4; navigation?.currentDestination?.id == R.id.playlist_browser -> 3; navigation?.currentDestination?.id == R.id.charts_page -> 2; boardMode -> 2; onlinePlaylistMode -> 3; onlineMode -> 1; activePlaylist != null -> 0; else -> PAGE_LOCAL }
+        val current = when (navigation?.currentDestination?.id) {
+            R.id.listening_stats_page -> R.id.listening_stats_page
+            R.id.downloads_page -> 4
+            R.id.playlist_browser -> 3
+            R.id.charts_page -> 2
+            else -> when {
+                boardMode -> 2
+                onlinePlaylistMode -> 3
+                onlineMode -> 1
+                activePlaylist != null -> 0
+                else -> PAGE_LOCAL
+            }
+        }
         navigationItems.forEach { (page, item) ->
             val selected = current == page
             item.isSelected = selected; item.setTextColor(if (selected) palette.primary else palette.muted)
@@ -1420,6 +1434,14 @@ class MainActivity : FragmentActivity() {
             }).createContent()
     }
     private fun showSettings() = openSettings()
+    private fun showListeningStats() {
+        val nav = navigation ?: return
+        if (supportFragmentManager.isStateSaved || nav.currentDestination?.id == R.id.listening_stats_page) return
+        hidePageKeyboard()
+        search.clearFocus()
+        nav.navigate(R.id.listening_stats_page)
+    }
+    internal fun listeningStatsAppearance() = palette to lx
     private fun showSources() = openSettings("sources")
     internal fun openSettings(category: String? = null, state: Bundle? = null) {
         settingsFragment()?.let { existing -> category?.let(existing::selectCategory); return }
@@ -1610,6 +1632,7 @@ class MainActivity : FragmentActivity() {
         status.text = previousStatus; loadMore.visibility = moreVisibility; updateSearchChrome()
         service?.state?.value?.let(::renderPlayer); updateArtwork()
         settingsFragment()?.applyTheme()
+        (navigationHost()?.childFragmentManager?.primaryNavigationFragment as? ListeningStatsFragment)?.applyTheme()
         ScreenInsets.styleSystemBars(window, theme.dark)
         if (Build.VERSION.SDK_INT >= 30) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -2914,7 +2937,8 @@ class MainActivity : FragmentActivity() {
         if (startupPlayerPending && song != null) { startupPlayerPending = false; showPlayerDetails() }
     }
     private fun updateMiniPlayerVisibility(song: Song?) {
-        miniBar.visibility = if (navigation?.currentDestination?.id == R.id.settings_page || preferences.autoHidePlayer && song == null) View.GONE else View.VISIBLE
+        miniBar.visibility = if (navigation?.currentDestination?.id in setOf(R.id.settings_page, R.id.listening_stats_page) ||
+            preferences.autoHidePlayer && song == null) View.GONE else View.VISIBLE
         seek.visibility = miniBar.visibility
     }
     private fun updateLyric(position: Int) {

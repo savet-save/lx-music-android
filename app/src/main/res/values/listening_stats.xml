@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listening_stats_title">听歌统计</string>
+    <string name="listening_stats_options">统计选项</string>
+    <string name="listening_stats_day">日</string>
+    <string name="listening_stats_month">月</string>
+    <string name="listening_stats_year">年</string>
+    <string name="listening_stats_date_day" formatted="false">yyyy 年 M 月 d 日</string>
+    <string name="listening_stats_date_month" formatted="false">yyyy 年 M 月</string>
+    <string name="listening_stats_date_year" formatted="false">yyyy 年</string>
+    <string name="listening_stats_previous">上一周期</string>
+    <string name="listening_stats_next">下一周期</string>
+    <string name="listening_stats_loading">正在加载统计…</string>
+    <string name="listening_stats_track_average">每首平均收听</string>
+    <string name="listening_stats_daily_average">日均听歌</string>
+    <string name="listening_stats_total">听歌总时长</string>
+    <string name="listening_stats_empty">这个时段还没有听歌记录。</string>
+    <string name="listening_stats_recording_off">播放历史记录已关闭，开启后将开始统计。</string>
+    <string name="listening_stats_trend">听歌趋势</string>
+    <string name="listening_stats_tracks">最常听的歌曲</string>
+    <string name="listening_stats_artists">最爱歌手</string>
+    <string name="listening_stats_no_tracks">这个时段还没有有效播放。</string>
+    <string name="listening_stats_no_artists">这个时段还没有歌手记录。</string>
+    <plurals name="listening_stats_plays">
+        <item quantity="other">%1$d 次</item>
+    </plurals>
+    <string name="listening_stats_unavailable">暂时无法读取听歌统计。</string>
+    <string name="listening_stats_duration_hours">%1$d 小时 %2$d 分</string>
+    <string name="listening_stats_duration_minutes">%1$d 分</string>
+    <string name="listening_stats_duration_seconds">%1$d 秒</string>
+    <string name="listening_stats_bucket_day" formatted="false">M 月 d 日</string>
+    <string name="listening_stats_bucket_month" formatted="false">M 月</string>
+    <string name="listening_stats_bucket_detail">%1$s，%2$s</string>
+    <string name="listening_stats_clear">清空听歌统计</string>
+    <string name="listening_stats_clear_confirm">清空设备上累计的听歌时长和榜单？</string>
+</resources>

@@ -108,6 +108,8 @@ class PlaybackService : Service() {
     private var pendingSeek: Int? = null
     private data class Seek(var target: Int, var refreshed: Boolean = false)
     private var activeSeek: Seek? = null
+    private var mediaPlayerSeeking = false
+    private lateinit var listeningRecorder: ListeningRecorder
     private var seekRecovery: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val localLevels = LocalPlaybackLevels(this, scope)
@@ -168,6 +170,7 @@ class PlaybackService : Service() {
         settings = PlayerSettings(applicationContext)
         equalizer = PlaybackEqualizer(applicationContext, audio, settings)
         preferences = AppPreferences(applicationContext)
+        listeningRecorder = ListeningRecorder(cn.toside.music.nativeapp.data.ListeningStats.get(this))
         preferBilibiliSubtitles = preferences.preferBilibiliSubtitles
         matcher = SongMatcher(applicationContext, scope)
         lyrics = Lyrics(applicationContext)
@@ -214,6 +217,7 @@ class PlaybackService : Service() {
         scope.launch {
             while (true) {
                 delay(200)
+                updateListeningStats()
                 if (mutableState.value.playing) {
                     updatePosition()
                     if (SystemClock.elapsedRealtime() - lastQueueSaveAt >= POSITION_SAVE_INTERVAL_MS) saveQueue()
@@ -280,6 +284,7 @@ class PlaybackService : Service() {
     }
     private fun selectPausedQueueSong() {
         resolveJob?.cancel(); releasePlayback(); pendingSeek = null
+        listeningRecorder.beginRound()
         activeSeek = null
         playbackSourceSearch?.close(); playbackSourceSearch = null; startup = null
         val song = queue.getOrNull(index)
@@ -289,6 +294,7 @@ class PlaybackService : Service() {
     }
     internal fun clearQueue() {
         queueEpoch++; resolveJob?.cancel(); releasePlayback(); pendingSeek = null; resumeOnFocus = false
+        listeningRecorder.beginRound()
         activeSeek = null
         playbackSourceSearch?.close(); playbackSourceSearch = null; startup = null
         queue = emptyList(); index = -1; mutableQueue.value = null
@@ -599,6 +605,7 @@ class PlaybackService : Service() {
             return
         }
         releasePlayback()
+        listeningRecorder.beginRound()
         mutableState.value = PlayerState(song = song, preparing = true, playRequested = true, position = resumePosition,
             duration = song.duration.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), mode = mode,
             playbackRate = settings.playbackRate, volume = settings.volume)
@@ -619,6 +626,8 @@ class PlaybackService : Service() {
         }
     }
     private fun releasePlayback() {
+        listeningRecorder.update(null)
+        mediaPlayerSeeking = false
         seekRecovery?.cancel(); seekRecovery = null
         localLevels.close()
         player?.release(); player = null
@@ -810,7 +819,10 @@ class PlaybackService : Service() {
                 if (player !== mp) return@setOnPreparedListener
                 val position = (pendingSeek ?: resumePosition).coerceIn(0, mp.duration.coerceAtLeast(0))
                 pendingSeek = null
-                if (position > 0) mp.seekTo(position)
+                if (position > 0) {
+                    mediaPlayerSeeking = true
+                    mp.seekTo(position)
+                }
                 try {
                     if (playWhenReady) startPlayer(mp)
                     mutableState.value = mutableState.value.copy(preparing = false, playing = playWhenReady, duration = mp.duration, position = position)
@@ -821,6 +833,12 @@ class PlaybackService : Service() {
                         error = message(R.string.playback_settings_error, e.localizedMessage.orEmpty()))
                 }
                 publish()
+            }
+            current.setOnSeekCompleteListener { mp ->
+                if (player === mp) {
+                    mediaPlayerSeeking = false
+                    updateListeningStats()
+                }
             }
             current.setOnCompletionListener { mp -> if (player === mp) onCompleted() }
             current.setOnErrorListener { mp, what, extra ->
@@ -887,6 +905,7 @@ class PlaybackService : Service() {
         }
     }
     private fun onCompleted() {
+        listeningRecorder.complete(state.value.duration.toLong())
         seekRecovery?.cancel(); seekRecovery = null
         activeSeek = null
         if (sleepAfterCurrent) {
@@ -937,7 +956,11 @@ class PlaybackService : Service() {
                     else if (!native.preparing && activeSeek === seek) activeSeek = null
                 }
                 state.preparing -> { pendingSeek = target; activeSeek?.target = target }
-                else -> player?.seekTo(target)
+                else -> player?.let { current ->
+                    current.seekTo(target)
+                    mediaPlayerSeeking = true
+                    updateListeningStats()
+                }
             }
             mutableState.value = mutableState.value.copy(position = target)
             saveQueue(); publish()
@@ -1016,6 +1039,7 @@ class PlaybackService : Service() {
     // https://developer.android.com/develop/ui/views/notifications/notification-permission#exemptions
     @SuppressLint("NotificationPermission")
     private fun publish() {
+        updateListeningStats()
         val s = mutableState.value
         if (s.error != lastLoggedError) {
             s.error?.let { DiagnosticLog(this).record("playback", it) }
@@ -1034,6 +1058,11 @@ class PlaybackService : Service() {
             PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO)
             .setState(playbackState, s.position.toLong(), if (s.playing) s.playbackRate else 0f).build())
         if (foreground) (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification())
+    }
+    private fun updateListeningStats() {
+        val current = state.value
+        listeningRecorder.update(current.song.takeIf { current.playing && !current.preparing &&
+            !mediaPlayerSeeking && preferences.recordHistory })
     }
     private fun bluetoothLine(): String? {
         val song = state.value.song ?: return null
