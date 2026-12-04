@@ -598,6 +598,77 @@ class SearchPageTest {
         }
     }
 
+    @Test fun playlistSkeletonFollowsFirstLoadAndKeepsRowsWhilePaging() {
+        val searchResult = CompletableDeferred<Unit>()
+        val firstPage = CompletableDeferred<List<Song>>()
+        val nextPage = CompletableDeferred<List<Song>>()
+        var playlistRequests = 0
+        val catalog = SearchCatalog(playlistSearch = { source, query, _ ->
+            searchResult.await()
+            listOf(OnlinePlaylist("1", "", "$query · $source", "Author", source))
+        })
+        Fixture(catalog).use { fixture ->
+            val activity = fixture.activity
+            fun skeleton() = field(activity, "resultsSkeleton") as LoadingSkeleton
+            fun list() = field(activity, "list") as ListView
+            fun grid() = field(activity, "playlistSearchGrid") as GridView
+            fun openCard() {
+                val first = grid().firstVisiblePosition
+                grid().performItemClick(grid().getChildAt(0), first, grid().adapter.getItemId(first))
+            }
+            instrumentation.runOnMainSync {
+                val layout = AdaptiveLayout(390, 782)
+                set(activity, "uiLayout", layout)
+                val density = activity.resources.displayMetrics.density
+                activity.window.setLayout((layout.widthDp * density).toInt(), (layout.heightDp * density).toInt())
+                invoke(activity, "applyThemeInPlace")
+                activity.onlinePlaylistSongs = { _, page ->
+                    when {
+                        page > 1 -> nextPage.await()
+                        ++playlistRequests == 1 -> firstPage.await()
+                        else -> throw IOException("Fixture playlist unavailable")
+                    }
+                }
+                (field(activity, "search") as EditText).setText("热度爆表！华语流行歌曲收录机")
+                root(activity).findViewWithTag<View>("search-tab-playlists").performClick()
+            }
+            awaitUi { skeleton().isShown && skeleton().kind == LoadingSkeleton.Kind.PLAYLIST_SEARCH }
+            searchResult.complete(Unit)
+            awaitUi { grid().isShown && grid().childCount > 0 }
+            val origin = grid()
+            instrumentation.runOnMainSync { openCard() }
+            awaitUi {
+                !origin.isShown && skeleton().isShown && skeleton().kind == LoadingSkeleton.Kind.SONGS && skeleton().height > 0
+            }
+            instrumentation.runOnMainSync {
+                assertFalse((field(activity, "emptyHint") as View).isShown)
+                assertFalse((field(activity, "status") as View).isShown)
+                assertFalse(list().isShown)
+                snapshot("playlist-skeleton", root(activity))
+            }
+            val titles = listOf("离别开出花（弹唱版）", "我想念", "小美满", "句号", "孤城狼子", "指纹")
+            firstPage.complete(List(100) { index ->
+                song("kw", titles[index % titles.size]).copy(id = index.toLong(), artist = "小蜗音乐")
+            })
+            awaitUi { list().isShown && list().childCount > 0 && !skeleton().isShown }
+            instrumentation.runOnMainSync {
+                snapshot("playlist-loaded", root(activity))
+                assertTrue((field(activity, "loadMore") as View).performClick())
+                assertTrue(list().isShown)
+                assertEquals(100, list().count)
+                assertFalse(skeleton().isShown)
+            }
+            nextPage.complete(listOf(song("kw", "加载更多").copy(id = 100)))
+            awaitUi { list().count == 101 }
+            instrumentation.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            awaitUi { grid().isShown && grid().childCount > 0 }
+            instrumentation.runOnMainSync { openCard() }
+            awaitUi {
+                !skeleton().isShown && (field(activity, "status") as TextView).text.contains("Fixture playlist unavailable")
+            }
+        }
+    }
+
     @Test fun reopeningPlaylistFromBrowserReturnsToThatBrowserThenSearch() = Fixture().use { fixture ->
         val activity = fixture.activity
         val query = "same playlist from search and browse"

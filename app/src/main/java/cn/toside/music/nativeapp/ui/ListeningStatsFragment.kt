@@ -46,6 +46,7 @@ class ListeningStatsFragment : PageFragment() {
     private var results: LinearLayout? = null
     private var scroll: ScrollView? = null
     private var summary: ListeningSummary? = null
+    private var loadFailed = false
     private var scrollPosition = 0
     private var dialog: android.app.Dialog? = null
     private var menu: PopupMenu? = null
@@ -82,7 +83,8 @@ class ListeningStatsFragment : PageFragment() {
                 combine(selection, repository.changes) { selected, _ -> selected }.collectLatest { selected ->
                     try {
                         val data = repository.summary(selected.period, selected.date, ZoneId.systemDefault())
-                        if (summary != data) {
+                        if (summary != data || loadFailed) {
+                            loadFailed = false
                             summary = data
                             renderResults()
                             restoreScroll()
@@ -231,6 +233,7 @@ class ListeningStatsFragment : PageFragment() {
         if (selection.value == selected) return
         selection.value = selected
         summary = null
+        loadFailed = false
         scrollPosition = 0
         scroll?.scrollTo(0, 0)
         applyTheme()
@@ -249,7 +252,11 @@ class ListeningStatsFragment : PageFragment() {
         content.removeAllViews()
         val data = summary
         if (data == null) {
-            content.message(R.string.listening_stats_loading)
+            if (loadFailed) content.message(R.string.listening_stats_unavailable)
+            else content.addView(LoadingSkeleton(requireContext(), palette, LoadingSkeleton.Kind.STATS).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                contentDescription = getString(R.string.listening_stats_loading)
+            }, LinearLayout.LayoutParams(-1, dp(368)))
             return
         }
         val average = if (selection.value.period == ListeningPeriod.DAY) R.string.listening_stats_track_average
@@ -301,7 +308,8 @@ class ListeningStatsFragment : PageFragment() {
     }
     private fun showLoadError() {
         summary = null
-        results?.apply { removeAllViews(); message(R.string.listening_stats_unavailable) }
+        loadFailed = true
+        renderResults()
     }
 
     private fun duration(millis: Long): String {

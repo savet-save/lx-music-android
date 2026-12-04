@@ -46,8 +46,9 @@ class CommentsActivity : PageActivity() {
         content.restoreListState(model.listState)
         setContentView(content)
         ScreenInsets.install(window, content); ScreenInsets.styleSystemBars(window, theme.dark)
-        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect(content::render) } }
         model.ensureLoaded()
+        content.render(model.state.value)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect(content::render) } }
     }
     override fun onSaveInstanceState(outState: Bundle) {
         model.listState = content.saveListState()

@@ -33,7 +33,7 @@ class ChartsFragment : PageFragment() {
     private var source: TextView? = null
     private var board: TextView? = null
     private var status: TextView? = null
-    private var empty: TextView? = null
+    private var empty: LoadingContent? = null
     private var retry: TextView? = null
     private var more: TextView? = null
     private var progress: ProgressBar? = null
@@ -74,7 +74,8 @@ class ChartsFragment : PageFragment() {
                 val result = FrameLayout(context)
                 songs = ListView(context).apply { tag = "charts-songs"; divider = null; isVerticalScrollBarEnabled = false; setPadding(0, 0, 0, dp(56)); clipToPadding = false }
                 result.addView(songs, FrameLayout.LayoutParams(-1, -1))
-                empty = styles.label("", 16f, palette.muted).apply { gravity = Gravity.CENTER; maxLines = 3 }
+                val emptyLabel = styles.label(getString(R.string.chart_empty), 16f, palette.muted).apply { gravity = Gravity.CENTER; maxLines = 3 }
+                empty = LoadingContent(context, emptyLabel, LoadingSkeleton(context, palette, LoadingSkeleton.Kind.CHART), getString(R.string.ui_4760ac1e18cc))
                 result.addView(empty, FrameLayout.LayoutParams(-1, -1)); songs?.emptyView = empty
                 more = control(getString(R.string.ui_af90a08fec8e)) { model.loadMore() }.apply { tag = "charts-more"; setBackgroundColor(palette.surface); visibility = View.GONE }
                 result.addView(more, FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM))
@@ -112,8 +113,9 @@ class ChartsFragment : PageFragment() {
             }
         })
         renderPlayback((requireActivity() as MainActivity).settingsPlayer()?.state?.value?.song)
-        viewLifecycleOwner.lifecycleScope.launch { viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect(::render) } }
         model.ensureLoaded()
+        render(model.state.value)
+        viewLifecycleOwner.lifecycleScope.launch { viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect(::render) } }
         if (savedInstanceState?.getBoolean("board-drawer-open") == true) view.post {
             if (boardDrawer?.isAttachedToWindow == true) {
                 chooseBoard(false)
@@ -128,13 +130,13 @@ class ChartsFragment : PageFragment() {
         source?.let { val text = UiPreferences.sourceName(requireContext(), state.board.source); if (it.text.toString() != text) it.text = text }
         board?.let { if (it.text.toString() != state.board.name) it.text = state.board.name }
         renderBoards()
-        progress?.visibility = if (state.loading) View.VISIBLE else View.INVISIBLE
+        progress?.visibility = if (state.loading && state.songs.isNotEmpty()) View.VISIBLE else View.INVISIBLE
         status?.text = state.error?.let { getString(R.string.chart_error, it) }.orEmpty()
         status?.visibility = if (state.error == null) View.GONE else View.VISIBLE
         retry?.visibility = if (state.error == null) View.GONE else View.VISIBLE
         more?.isEnabled = !state.loading
         if (state.error != null || !state.hasMore) more?.visibility = View.GONE
-        empty?.text = getString(if (state.loading) R.string.ui_4760ac1e18cc else R.string.chart_empty)
+        empty?.showLoading(state.loading && state.songs.isEmpty())
         val previous = adapter?.items.orEmpty()
         if (previous != state.songs) {
             val restore = if (previous.isEmpty()) model.scrollState else list.onSaveInstanceState()

@@ -106,6 +106,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -284,7 +285,8 @@ class MainActivity : FragmentActivity() {
     private var changingSeek = false
     private lateinit var list: ListView
     private lateinit var playlistSearchGrid: PlaylistGrid
-    private lateinit var resultsEmpty: View
+    private lateinit var resultsEmpty: LoadingContent
+    private lateinit var resultsSkeleton: LoadingSkeleton
     private var playlistSearchAdapter: PlaylistCoversAdapter? = null
     private lateinit var status: TextView
     private lateinit var title: TextView
@@ -976,7 +978,7 @@ class MainActivity : FragmentActivity() {
         listContainer.addView(list, FrameLayout.LayoutParams(-1, -1))
         playlistSearchGrid = object : PlaylistGrid(this) {
             private fun fitColumns(width: Int) {
-                val columns = (width / resources.displayMetrics.density / 110).toInt().coerceIn(3, 8)
+                val columns = PlaylistGridLayout.SEARCH.columns(width / resources.displayMetrics.density)
                 if (numColumns == columns) return
                 val restore = if (childCount > 0) onSaveInstanceState() else null
                 numColumns = columns
@@ -993,7 +995,9 @@ class MainActivity : FragmentActivity() {
             }
         }.apply {
             tag = "search-playlist-grid"; numColumns = 3; stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(14); verticalSpacing = dp(18); setPadding(dp(12), dp(12), dp(12), dp(24))
+            horizontalSpacing = dp(PlaylistGridLayout.COLUMN_GAP); verticalSpacing = dp(PlaylistGridLayout.ROW_GAP)
+            val pad = dp(PlaylistGridLayout.PADDING)
+            setPadding(pad, pad, pad, dp(24))
             clipToPadding = false; isVerticalScrollBarEnabled = false; visibility = View.GONE
             setOnItemClickListener { _, card, position, _ ->
                 playlistSearchResults.getOrNull(position)?.let { playlist ->
@@ -1018,8 +1022,11 @@ class MainActivity : FragmentActivity() {
             }
             addView(emptyHint, LinearLayout.LayoutParams(-1, -2))
         }
-        resultsEmpty = empty
-        listContainer.addView(empty, FrameLayout.LayoutParams(-1, -1)); list.emptyView = empty
+        resultsSkeleton = LoadingSkeleton(this, palette, LoadingSkeleton.Kind.SONGS,
+            wide = uiLayout.expanded, showDuration = preferences.showDuration,
+            showAlbum = uiLayout.albumColumn && preferences.showAlbum, showSource = preferences.showSource)
+        resultsEmpty = LoadingContent(this, empty, resultsSkeleton, getString(R.string.ui_21bd738e0d71))
+        listContainer.addView(resultsEmpty, FrameLayout.LayoutParams(-1, -1)); list.emptyView = resultsEmpty
         body.addView(listContainer, LinearLayout.LayoutParams(-1, 0, 1f))
         loadMore = TextView(this).apply {
             text = getString(R.string.ui_af90a08fec8e); textSize = 13f; gravity = Gravity.CENTER; setTextColor(primary); visibility = View.GONE
@@ -1037,7 +1044,7 @@ class MainActivity : FragmentActivity() {
                 if (search !== pageSearch || restoringSearchText) return
                 if (!onlineMode) filterSongs() else if (isCatalogPage) {
                     if (s.isNullOrBlank()) resetCatalogResults()
-                    else if (catalogLoading) { loadJob?.cancel(); searchGeneration++; catalogLoading = false; setCatalogStatus("") }
+                    else if (catalogLoading) { cancelMusicLoad(); searchGeneration++; catalogLoading = false; setCatalogStatus("") }
                     updateSearchChrome(); updateSuggestions(s?.toString().orEmpty())
                 }
             }
@@ -1083,6 +1090,7 @@ class MainActivity : FragmentActivity() {
         val emptyIcon = this@MainActivity.emptyIcon
         val emptyHint = this@MainActivity.emptyHint
         val resultsEmpty = this@MainActivity.resultsEmpty
+        val resultsSkeleton = this@MainActivity.resultsSkeleton
         val loadMore = this@MainActivity.loadMore
         val searchAdapter = playlistSearchAdapter
         val labels = searchTabLabels.toMap()
@@ -1110,6 +1118,7 @@ class MainActivity : FragmentActivity() {
             this@MainActivity.emptyIcon = emptyIcon
             this@MainActivity.emptyHint = emptyHint
             this@MainActivity.resultsEmpty = resultsEmpty
+            this@MainActivity.resultsSkeleton = resultsSkeleton
             this@MainActivity.loadMore = loadMore
             playlistSearchAdapter = searchAdapter
             searchTabLabels.clear(); searchTabLabels.putAll(labels)
@@ -1217,14 +1226,47 @@ class MainActivity : FragmentActivity() {
         emptyIcon.visibility = if (catalog) View.GONE else View.VISIBLE
         emptyHint.text = getString(when {
             !catalog -> R.string.layout_empty_hint
-            catalogLoading -> R.string.ui_c37059a3d9df
             search.text.isBlank() -> R.string.search_empty
             else -> R.string.search_no_results
         })
         emptyHint.textSize = if (catalog) 20f else 13f
         emptyHint.setPadding(0, if (catalog) 0 else dp(16), 0, 0)
         tableHeader?.visibility = if (catalog && playlistSearchMode) View.GONE else View.VISIBLE
-        status.visibility = if (compact && status.text.isBlank()) View.GONE else View.VISIBLE
+        updateMusicLoading()
+    }
+    private fun updateMusicLoading() {
+        val catalog = isCatalogPage
+        val grid = catalog && playlistSearchMode
+        val noResults = if (grid) playlistSearchResults.isEmpty() else allSongs.isEmpty()
+        val firstLoad = loadJob != null && noResults
+        resultsSkeleton.kind = if (grid) LoadingSkeleton.Kind.PLAYLIST_SEARCH else LoadingSkeleton.Kind.SONGS
+        resultsEmpty.showLoading(firstLoad)
+        status.visibility = when {
+            catalog && !uiLayout.expanded && status.text.isBlank() -> View.GONE
+            firstLoad -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
+    }
+    private fun cancelMusicLoad() {
+        val previous = loadJob
+        loadJob = null
+        previous?.cancel()
+        if (::resultsEmpty.isInitialized) updateMusicLoading()
+    }
+    private fun startMusicLoad(load: suspend CoroutineScope.() -> Unit) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                load()
+            } finally {
+                if (loadJob === coroutineContext[Job]) {
+                    loadJob = null
+                    updateMusicLoading()
+                }
+            }
+        }
+        loadJob = job
+        updateMusicLoading()
+        job.start()
     }
     private fun updatePageTitle() {
         val playlist = activePlaylist.takeUnless { onlineMode }
@@ -1248,7 +1290,7 @@ class MainActivity : FragmentActivity() {
         updateSearchChrome()
     }
     private fun resetCatalogResults() {
-        loadJob?.cancel(); suggestionJob?.cancel(); searchGeneration++; catalogLoading = false
+        cancelMusicLoad(); suggestionJob?.cancel(); searchGeneration++; catalogLoading = false
         allSongs = emptyList(); visibleSongs = emptyList(); playlistSearchResults = emptyList()
         searchPage = 0; searchedText = ""; searchNextPages = emptyMap(); pendingScroll = null; pendingPlaylistGridState = null
         list.adapter = null; clearPlaylistSearchGrid(); loadMore.visibility = View.GONE
@@ -1473,7 +1515,7 @@ class MainActivity : FragmentActivity() {
         val fade = onlineMode && navigation?.currentDestination?.id == R.id.music_page
         playlistDrawer?.close()
         showMusicPage()
-        loadJob?.cancel()
+        cancelMusicLoad()
         if (onlineMode || activePlaylist != null) {
             allSongs = emptyList()
             pendingScroll = null
@@ -1708,7 +1750,7 @@ class MainActivity : FragmentActivity() {
             if (destination.id == R.id.playlist_songs && !playlistContentActive) preparePlaylistContent()
             if (destination.id == R.id.music_page) restoreMusicContent()
             if (destination.id == R.id.music_page && (retainedPageState.beforePlaylist != null || beforePlaylistSaved != null)) {
-                loadJob?.cancel()
+                cancelMusicLoad()
                 retainedPageState.page = retainedPageState.beforePlaylist
                 val reload = retainedPageState.beforePlaylist?.loading != false
                 retainedPageState.beforePlaylist = null
@@ -1954,8 +1996,8 @@ class MainActivity : FragmentActivity() {
         onlineMode = true; boardMode = false; onlinePlaylistMode = true; updateListAction(); activePlaylist = null
         selectedOnlinePlaylist = playlist; heading.text = "›   ${playlist.name}"; setSearchVisible(false)
         if (!more) { allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null; onlinePlaylistPage = 0 }
-        loadJob?.cancel(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_aed6f82d382c)
-        loadJob = scope.launch {
+        cancelMusicLoad(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_aed6f82d382c)
+        startMusicLoad {
             try {
                 val items = onlinePlaylistSongs(playlist, page)
                 if (onlinePlaylistMode && selectedOnlinePlaylist == playlist) {
@@ -1995,8 +2037,8 @@ class MainActivity : FragmentActivity() {
         onlineMode = true; boardMode = true; onlinePlaylistMode = false; updateListAction(); activePlaylist = null
         selectedBoard = board; heading.text = "›   ${board.name}"; setSearchVisible(false)
         if (!more) { allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null; boardPage = 0 }
-        loadJob?.cancel(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_4760ac1e18cc)
-        loadJob = scope.launch {
+        cancelMusicLoad(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_4760ac1e18cc)
+        startMusicLoad {
             try {
                 val items = OnlineBoards().songs(board, page)
                 if (boardMode && selectedBoard == board) {
@@ -2215,7 +2257,7 @@ class MainActivity : FragmentActivity() {
     private fun hasAudioPermission(): Boolean = checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED
     private fun audioPermission(): String = PermissionPolicy.audio(Build.VERSION.SDK_INT)
     private fun showLocalPermissionPrompt() {
-        loadJob?.cancel(); allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null
+        cancelMusicLoad(); allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null
         status.text = getString(R.string.ui_799c8f89223c)
         status.setTextColor(palette.primary)
         status.contentDescription = getString(R.string.ui_ccdab23ef0b3)
@@ -2322,8 +2364,8 @@ class MainActivity : FragmentActivity() {
         }
     }
     private fun loadSongs() {
-        loadJob?.cancel()
-        loadJob = scope.launch {
+        cancelMusicLoad()
+        startMusicLoad {
             try {
                 allSongs = LocalMusic(applicationContext).load()
                 filterSongs()
@@ -2341,13 +2383,13 @@ class MainActivity : FragmentActivity() {
     private fun openMyLists() {
         playlistDrawer?.close(false)
         showMusicPage()
-        loadJob?.cancel()
+        cancelMusicLoad()
         val lastId = activePlaylist.takeUnless { onlineMode }?.id
             ?: preferences.string("list.lastOpenedId", "").toLongOrNull()
-        loadJob = scope.launch {
+        startMusicLoad {
             try {
                 val items = playlists.list()
-                if (navigation?.currentDestination?.id != R.id.music_page) return@launch
+                if (navigation?.currentDestination?.id != R.id.music_page) return@startMusicLoad
                 val selected = items.firstOrNull { it.id == lastId } ?: items.first { it.syncId == "love" }
                 // Hand the completed lookup over to the selected playlist's song loader.
                 loadJob = null
@@ -2360,7 +2402,7 @@ class MainActivity : FragmentActivity() {
         preferences.set("list.lastOpenedId", playlist.id.toString())
         playlistDrawer?.close()
         showMusicPage()
-        loadJob?.cancel()
+        cancelMusicLoad()
         val switching = onlineMode || activePlaylist?.id != playlist.id
         if (switching) {
             allSongs = emptyList()
@@ -2372,7 +2414,7 @@ class MainActivity : FragmentActivity() {
         heading.text = "›   ${playlist.displayName}"
         search.text.clear()
         if (switching) { setSearchVisible(false); filterSongs(); fadeMusicPage() }
-        loadJob = scope.launch {
+        startMusicLoad {
             try { allSongs = playlists.songs(playlist.id); filterSongs() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { status.text = getString(R.string.ui_ef6e30183259, java.lang.String.valueOf(e.localizedMessage)) }
@@ -3003,17 +3045,17 @@ class MainActivity : FragmentActivity() {
         val source = searchSource
         val playlists = playlistSearchMode
         val cursor = if (more) searchNextPages else null
-        loadJob?.cancel()
+        cancelMusicLoad()
         val generation = ++searchGeneration
         if (!more) { allSongs = emptyList(); visibleSongs = emptyList(); playlistSearchResults = emptyList(); searchPage = 0; list.adapter = null; clearPlaylistSearchGrid() }
         catalogLoading = true
         setCatalogStatus(getString(R.string.ui_c37059a3d9df))
         loadMore.visibility = View.GONE
         fun current() = generation == searchGeneration && isCatalogPage && source == searchSource && playlists == playlistSearchMode && search.text.toString().trim() == query
-        loadJob = scope.launch {
+        startMusicLoad {
             try {
                 val result = if (playlists) searchCatalog.playlists(query, source, cursor) else searchCatalog.songs(query, source, cursor)
-                if (!current()) return@launch
+                if (!current()) return@startMusicLoad
                 catalogLoading = false
                 searchedText = query; searchPage++; searchNextPages = result.nextPages
                 if (playlists) {

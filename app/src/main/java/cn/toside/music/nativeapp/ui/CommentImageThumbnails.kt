@@ -11,7 +11,6 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.ProgressBar
 import android.widget.TextView
 import cn.toside.music.nativeapp.R
 import cn.toside.music.nativeapp.data.Artwork
@@ -52,7 +51,7 @@ internal class CommentImageThumbnails(context: Context, private val scope: Corou
     }
     private inner class Thumbnail(val url: String, index: Int, private val single: Boolean) {
         val picture = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; tag = "comment-thumbnail-image"; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-        val loading = ProgressBar(context).apply { indeterminateTintList = android.content.res.ColorStateList.valueOf(palette.primary) }
+        val loading = LoadingSkeleton(context, palette, LoadingSkeleton.Kind.IMAGE)
         val error = TextView(context).apply {
             text = context.getString(R.string.comments_image_error); setTextColor(palette.muted); textSize = 12f
             gravity = Gravity.CENTER; visibility = View.GONE; setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -63,7 +62,7 @@ internal class CommentImageThumbnails(context: Context, private val scope: Corou
             clipToOutline = true
             contentDescription = context.getString(R.string.ui_475d38917292, (index + 1).toString())
             addView(picture, FrameLayout.LayoutParams(-1, -1))
-            addView(loading, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+            addView(loading, FrameLayout.LayoutParams(-1, -1))
             addView(error, FrameLayout.LayoutParams(-1, -1))
             isFocusable = true; setOnClickListener { context.startActivity(CommentImageActivity.intent(context, url)) }
         }

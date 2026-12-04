@@ -32,6 +32,7 @@ class PlaylistBrowserFragment : PageFragment() {
     private var filters: LinearLayout? = null
     private var status: TextView? = null
     private var retry: TextView? = null
+    private var empty: LoadingContent? = null
     private var more: TextView? = null
     private var progress: ProgressBar? = null
     private var adapter: PlaylistCoversAdapter? = null
@@ -60,7 +61,7 @@ class PlaylistBrowserFragment : PageFragment() {
             val results = FrameLayout(context)
             grid = object : PlaylistGrid(context) {
                 override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                    val columns = ((MeasureSpec.getSize(widthMeasureSpec) / resources.displayMetrics.density) / 150).toInt().coerceIn(3, 7)
+                    val columns = PlaylistGridLayout.BROWSE.columns(MeasureSpec.getSize(widthMeasureSpec) / resources.displayMetrics.density)
                     // GridView.setNumColumns clears its child views. Do this before measurement,
                     // rather than inside an on-layout callback that would clear freshly laid-out cards.
                     if (numColumns != columns) numColumns = columns
@@ -68,11 +69,14 @@ class PlaylistBrowserFragment : PageFragment() {
                 }
             }.apply {
                 tag = "playlist-grid"; numColumns = 3; stretchMode = GridView.STRETCH_COLUMN_WIDTH
-                horizontalSpacing = dp(14); verticalSpacing = dp(18); setPadding(dp(12), dp(12), dp(12), dp(64))
+                horizontalSpacing = dp(PlaylistGridLayout.COLUMN_GAP); verticalSpacing = dp(PlaylistGridLayout.ROW_GAP)
+                val pad = dp(PlaylistGridLayout.PADDING)
+                setPadding(pad, pad, pad, dp(64))
                 clipToPadding = false; isVerticalScrollBarEnabled = false
             }
             results.addView(grid, FrameLayout.LayoutParams(-1, -1))
-            val empty = styles.label(getString(R.string.playlist_empty), 16f, palette.muted).apply { gravity = Gravity.CENTER; maxLines = 3; setPadding(dp(24), dp(24), dp(24), dp(24)) }
+            val emptyLabel = styles.label(getString(R.string.playlist_empty), 16f, palette.muted).apply { gravity = Gravity.CENTER; maxLines = 3; setPadding(dp(24), dp(24), dp(24), dp(24)) }
+            empty = LoadingContent(context, emptyLabel, LoadingSkeleton(context, palette, LoadingSkeleton.Kind.PLAYLIST_BROWSE), getString(R.string.ui_d88b9c569e32))
             results.addView(empty, FrameLayout.LayoutParams(-1, -1)); grid?.emptyView = empty
             more = control(getString(R.string.ui_af90a08fec8e)) { model.loadMore() }.apply { tag = "playlist-more"; setBackgroundColor(palette.surface); visibility = View.GONE }
             results.addView(more, FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM))
@@ -102,17 +106,19 @@ class PlaylistBrowserFragment : PageFragment() {
                 if (scrolling && total > 0 && first + count >= total - target.numColumns) model.loadMore()
             }
         })
+        model.ensureLoaded()
+        render(model.state.value)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect { render(it) } }
         }
-        model.ensureLoaded()
     }
 
     internal fun motionGrid() = grid
 
     private fun render(state: PlaylistBrowserState) {
         val target = grid ?: return
-        progress?.visibility = if (state.loading) View.VISIBLE else View.INVISIBLE
+        progress?.visibility = if (state.loading && state.items.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+        empty?.showLoading(state.loading && state.items.isEmpty())
         status?.text = state.error?.let { getString(R.string.playlist_error, it) }.orEmpty()
         status?.visibility = if (state.error != null) View.VISIBLE else View.GONE
         retry?.visibility = if (state.error != null) View.VISIBLE else View.GONE
@@ -194,7 +200,7 @@ class PlaylistBrowserFragment : PageFragment() {
     override fun onDestroyView() {
         platformPopup.dismiss(); categoryPopup.dismiss()
         adapter?.close()
-        rememberPosition(); categoriesJob = null; adapter = null; grid = null; filters = null; status = null; retry = null; more = null; progress = null
+        rememberPosition(); categoriesJob = null; adapter = null; grid = null; filters = null; status = null; retry = null; more = null; progress = null; empty = null
         super.onDestroyView()
     }
 
