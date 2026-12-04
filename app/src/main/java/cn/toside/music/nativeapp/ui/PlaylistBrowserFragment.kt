@@ -7,7 +7,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.CreationExtras
@@ -19,7 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** A real browsing destination: its ViewModel keeps filters, paging and position on the back stack. */
-class PlaylistBrowserFragment : Fragment() {
+class PlaylistBrowserFragment : PageFragment() {
     internal val model: PlaylistBrowserViewModel by viewModels {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -29,7 +28,7 @@ class PlaylistBrowserFragment : Fragment() {
     }
     private lateinit var palette: UiPalette
     private lateinit var styles: LxStyles
-    private var grid: GridView? = null
+    private var grid: PlaylistGrid? = null
     private var filters: LinearLayout? = null
     private var status: TextView? = null
     private var retry: TextView? = null
@@ -59,7 +58,7 @@ class PlaylistBrowserFragment : Fragment() {
             retry = control(getString(R.string.playlist_retry)) { model.loadMore() }.apply { tag = "playlist-retry" }
             message.addView(retry); addView(message)
             val results = FrameLayout(context)
-            grid = object : GridView(context) {
+            grid = object : PlaylistGrid(context) {
                 override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                     val columns = ((MeasureSpec.getSize(widthMeasureSpec) / resources.displayMetrics.density) / 150).toInt().coerceIn(3, 7)
                     // GridView.setNumColumns clears its child views. Do this before measurement,
@@ -86,9 +85,12 @@ class PlaylistBrowserFragment : Fragment() {
         super.onViewCreated(view, savedInstanceState)
         val target = requireNotNull(grid)
         adapter = PlaylistCoversAdapter(requireContext(), styles, palette, viewLifecycleOwner.lifecycleScope).also { target.adapter = it }
-        target.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
+        target.onItemClickListener = AdapterView.OnItemClickListener { _, card, position, _ ->
             rememberPosition()
-            model.state.value.items.getOrNull(position)?.let { (requireActivity() as MainActivity).openBrowserPlaylist(it) }
+            val host = requireActivity() as MainActivity
+            model.state.value.items.getOrNull(position)?.let {
+                host.openBrowserPlaylist(it, host.gridAnchor(target, card, R.id.playlist_browser))
+            }
         }
         target.setOnScrollListener(object : AbsListView.OnScrollListener {
             private var scrolling = false
@@ -105,6 +107,8 @@ class PlaylistBrowserFragment : Fragment() {
         }
         model.ensureLoaded()
     }
+
+    internal fun motionGrid() = grid
 
     private fun render(state: PlaylistBrowserState) {
         val target = grid ?: return

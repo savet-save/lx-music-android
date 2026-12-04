@@ -9,8 +9,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import androidx.activity.OnBackPressedCallback
-import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.CreationExtras
@@ -21,7 +19,7 @@ import cn.toside.music.nativeapp.online.*
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-class ChartsFragment : Fragment() {
+class ChartsFragment : PageFragment() {
     internal val model: ChartsViewModel by viewModels {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -45,7 +43,6 @@ class ChartsFragment : Fragment() {
     private var boardDrawer: HomeDrawerLayout? = null
     private var boardPicker: ListView? = null
     private var boardAdapter: BoardsAdapter? = null
-    private var boardBack: OnBackPressedCallback? = null
     internal val isBoardDrawerOpen get() = boardDrawer?.isOpen == true
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -93,16 +90,15 @@ class ChartsFragment : Fragment() {
             }.also { boardPicker = it }
             boardDrawer = HomeDrawerLayout(context, content, picker, onRight = false, widthFraction = .5f,
                 tagPrefix = "charts-drawer", closeDescription = R.string.chart_close_picker,
-                onOpenChanged = { boardBack?.isEnabled = it })
+                onOpenChanged = { (activity as? MainActivity)?.updatePageBackHandling() })
             addView(boardDrawer, LinearLayout.LayoutParams(-1, 0, 1f))
             palette.textStyle(this)
         }
     }
+    internal fun drawerForBack() = boardDrawer?.takeIf { it.canHandleBack }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        boardBack = object : OnBackPressedCallback(false) {
-            override fun handleOnBackPressed() { boardDrawer?.close() }
-        }.also { requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, it) }
         val list = requireNotNull(songs)
         adapter = SongsAdapter().also { list.adapter = it }
         list.setOnItemClickListener { _, _, position, _ -> (requireActivity() as MainActivity).playPageSongs(model.state.value.songs, position) }
@@ -183,7 +179,7 @@ class ChartsFragment : Fragment() {
     }
     override fun onStop() { platformPopup.dismiss(); super.onStop() }
     override fun onDestroyView() {
-        platformPopup.dismiss(); boardDrawer?.close(false); boardDrawer = null; boardPicker = null; boardAdapter = null; boardBack = null
+        platformPopup.dismiss(); boardDrawer?.close(false); boardDrawer = null; boardPicker = null; boardAdapter = null
         rememberPosition(); songs = null; adapter = null; source = null; board = null; status = null; empty = null; more = null; retry = null; progress = null
         super.onDestroyView()
     }

@@ -17,7 +17,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
-import androidx.fragment.app.FragmentActivity
 import androidx.core.view.ViewCompat
 import cn.toside.music.nativeapp.R
 import cn.toside.music.nativeapp.online.*
@@ -27,7 +26,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 
-class BilibiliLoginActivity : FragmentActivity() {
+class BilibiliLoginActivity : PageActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val credentialsMutex = Mutex()
     private var operation: Job? = null

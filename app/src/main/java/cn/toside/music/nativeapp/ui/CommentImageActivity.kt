@@ -12,7 +12,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Space
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -57,7 +56,7 @@ internal class CommentImageModel(private val artwork: Artwork, private val url: 
 }
 
 /** An internal image page, with the comment list kept underneath in the activity back stack. */
-class CommentImageActivity : FragmentActivity() {
+class CommentImageActivity : PageActivity() {
     private lateinit var image: ZoomableImageView
     internal val model: CommentImageModel by lazy {
         ViewModelProvider(this, object : ViewModelProvider.Factory {

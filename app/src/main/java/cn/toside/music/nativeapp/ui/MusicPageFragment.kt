@@ -1,16 +1,27 @@
 package cn.toside.music.nativeapp.ui
 
+import android.animation.Animator
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.fragment.app.Fragment
+import cn.toside.music.nativeapp.R
 
 /** Navigation destination for the shared local, search, chart and playlist song table. */
-class MusicPageFragment : Fragment() {
+open class MusicPageFragment : PageFragment() {
+    protected open val playlistDetail = false
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
-        FrameLayout(requireContext()).apply { tag = "music-page" }
+        FrameLayout(requireContext()).apply {
+            tag = "music-page"
+            if (playlistDetail) setBackgroundColor((requireActivity() as MainActivity).musicPageSurface())
+        }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        showContent(view as FrameLayout, allowMove = false)
+    }
 
     override fun onResume() {
         super.onResume()
@@ -18,13 +29,17 @@ class MusicPageFragment : Fragment() {
     }
 
     internal fun refreshContent() {
-        // Predictive back creates the previous page's view before the gesture is committed.
-        // Only a resumed page may claim the shared renderer; cancelling must leave it here.
-        if (isResumed) (view as? FrameLayout)?.let(::showContent)
+        if (isResumed) (view as? FrameLayout)?.let { showContent(it, allowMove = true) }
     }
-    private fun showContent(root: FrameLayout) {
-        val content = (requireActivity() as MainActivity).musicPageContent()
+    private fun showContent(root: FrameLayout, allowMove: Boolean) {
+        val host = requireActivity() as MainActivity
+        // Restored stacks from older releases can still hold MusicPageFragment for the detail.
+        val detail = playlistDetail || allowMove && host.isCurrentPlaylistPage(this)
+        if (detail) root.setBackgroundColor(host.musicPageSurface())
+        val content = host.musicPageContent(detail) ?: return
         if (content.parent === root) return
+        // A predictive preview may use the parked home renderer, but cannot steal a live view.
+        if (content.parent != null && !allowMove) return
         (content.parent as? ViewGroup)?.removeView(content)
         root.removeAllViews(); root.addView(content, FrameLayout.LayoutParams(-1, -1))
     }
@@ -33,5 +48,18 @@ class MusicPageFragment : Fragment() {
         // Detach its views so the next destination can display the latest data without a new request.
         (view as? FrameLayout)?.removeAllViews()
         super.onDestroyView()
+    }
+}
+
+class PlaylistSongsFragment : MusicPageFragment() {
+    override val playlistDetail = true
+
+    override fun onCreateAnimator(transit: Int, enter: Boolean, nextAnim: Int): Animator? {
+        if (nextAnim != (if (enter) R.animator.grid_page_enter else R.animator.grid_page_exit)) return null
+        val root = view ?: return null
+        val host = requireActivity() as MainActivity
+        val viewport = host.gridMotionViewport() ?: return null
+        val anchor = GridAnchor.from(arguments) ?: return null
+        return anchor.animator(root, viewport, host.gridMotionSource(anchor), enter)
     }
 }

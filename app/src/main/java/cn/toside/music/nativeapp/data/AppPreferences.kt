@@ -50,6 +50,11 @@ internal class AppPreferences(context: Context, name: String = "app-settings") {
     val theme get() = string("theme.mode", "light")
     val accent get() = string("theme.accent", "green")
     val menuOnRight get() = string("common.drawerLayoutPosition", "left") == "right"
+    val predictiveBack get() = bool(PREDICTIVE_BACK, true)
     val showBack get() = bool("common.showBackBtn")
     val showExit get() = bool("common.showExitBtn", true)
+
+    companion object {
+        const val PREDICTIVE_BACK = "common.predictiveBack"
+    }
 }

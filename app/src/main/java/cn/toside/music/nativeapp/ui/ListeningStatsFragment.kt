@@ -16,7 +16,6 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
-import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -36,7 +35,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-class ListeningStatsFragment : Fragment() {
+class ListeningStatsFragment : PageFragment() {
     private data class Selection(val period: ListeningPeriod, val date: LocalDate)
 
     private val selection = MutableStateFlow(Selection(ListeningPeriod.MONTH, LocalDate.now()))
