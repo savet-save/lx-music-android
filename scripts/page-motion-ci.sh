@@ -10,7 +10,12 @@ mkdir -p "$reports"
 
 adb shell wm size 720x1280
 adb shell wm density 320
+adb shell settings put global device_provisioned 1
+adb shell settings put secure user_setup_complete 1
+adb shell settings put secure back_gesture_inset_scale_left 1
+adb shell settings put secure back_gesture_inset_scale_right 1
 adb shell cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.gestural
+adb shell settings put global enable_back_animation 1
 for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
   adb shell settings put global "$scale" 1
 done
@@ -24,6 +29,8 @@ adb shell wm dismiss-keyguard
   adb shell wm size
   adb shell wm density
   adb shell settings list global | grep 'animation_scale'
+  adb shell settings get secure navigation_mode
+  adb shell getevent -lp || true
 } > "$reports/emulator.txt"
 adb install -g app/build/outputs/apk/debug/app-debug.apk
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -42,7 +49,8 @@ record_test() {
   adb shell 'pkill -2 -x screenrecord || true'
   wait "$recorder" || true
   adb pull "$remote" "$reports/$label.mp4" || result=1
-  adb logcat -d -s PageMotionVerification:I TestRunner:I AndroidRuntime:E '*:S' > "$reports/$label-frames.txt" || true
+  adb logcat -d -s PageMotionVerification:I TestRunner:I AndroidRuntime:E BackAnimationController:V BackNavigationController:V NoBackGesture:V '*:S' > "$reports/$label-frames.txt" || true
+  adb shell dumpsys activity service com.android.systemui/.SystemUIService > "$reports/$label-systemui.txt" || true
   grep -q '^OK (1 test)' "$reports/$label-test.txt" || result=1
   if grep -q 'INSTRUMENTATION_STATUS_CODE: -4' "$reports/$label-test.txt"; then result=1; fi
   test -s "$reports/$label.mp4" || result=1

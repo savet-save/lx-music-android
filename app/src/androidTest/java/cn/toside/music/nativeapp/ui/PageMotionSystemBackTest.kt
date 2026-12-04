@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -47,6 +48,7 @@ class PageMotionSystemBackTest {
         val key = AppPreferences.PREDICTIVE_BACK
         val saved = prefs.all[key] as? Boolean
         check(prefs.edit().remove(key).commit())
+        instrumentation.uiAutomation.adoptShellPermissionIdentity()
         var launched: MainActivity? = null
         try {
             val activity = ForegroundTestActivities.start(
@@ -75,18 +77,23 @@ class PageMotionSystemBackTest {
             waitFor("the source grid") { (root.findViewWithTag<PlaylistGrid>(gridTag)?.childCount ?: 0) >= 2 }
 
             var detail = openDetail(activity, source, gridTag)
-            edgeGesture(activity, fromRight = !search) {
-                val early = movingFrame(activity, detail)
-                Log.i(TAG, "Enabled drag, first frame: $early")
-                moveTo(.42f)
-                waitFor("the detail to shrink further") {
-                    frame(detail).scale < early.scale - .01f
+            try {
+                edgeGesture(activity, fromRight = !search) {
+                    val early = movingFrame(activity, detail)
+                    Log.i(TAG, "Enabled drag, first frame: $early")
+                    moveTo(.42f)
+                    waitFor("the detail to shrink further") {
+                        frame(detail).scale < early.scale - .01f
+                    }
+                    val later = onMain { frame(detail) }
+                    assertTrue("The clip must shrink as the gesture progresses", later.clipWidth < early.clipWidth)
+                    Log.i(TAG, "Enabled drag, further progress: $later")
+                    SystemClock.sleep(270)
+                    finish(commit = false)
                 }
-                val later = onMain { frame(detail) }
-                assertTrue("The clip must shrink as the gesture progresses", later.clipWidth < early.clipWidth)
-                Log.i(TAG, "Enabled drag, further progress: $later")
-                SystemClock.sleep(270)
-                finish(commit = false)
+            } catch (failure: AssertionError) {
+                diagnoseSystemSwipe(activity)
+                throw failure
             }
             waitFor("the same detail to recover after cancellation") { isRestored(activity, detail) }
             Log.i(TAG, "Cancelled gesture restored the detail: ${onMain { frame(detail) }}")
@@ -133,6 +140,7 @@ class PageMotionSystemBackTest {
         } finally {
             launched?.let { activity -> onMain { activity.finish() } }
             check(prefs.edit().apply { if (saved == null) remove(key) else putBoolean(key, saved) }.commit())
+            instrumentation.uiAutomation.dropShellPermissionIdentity()
         }
     }
 
@@ -235,7 +243,7 @@ class PageMotionSystemBackTest {
         } catch (failure: AssertionError) {
             Log.i(TAG, "Timed-out frame: ${onMain { frame(detail) }}")
             val dump = instrumentation.uiAutomation.executeShellCommand(
-                "dumpsys activity service com.android.systemui/.SystemUIService | grep -A 45 'EdgeBackGestureHandler:'",
+                "dumpsys activity service com.android.systemui/.SystemUIService EdgeBackGestureHandler",
             )
             ParcelFileDescriptor.AutoCloseInputStream(dump).bufferedReader().useLines { lines ->
                 lines.forEach { Log.i(TAG, it) }
@@ -243,6 +251,14 @@ class PageMotionSystemBackTest {
             throw failure
         }
         return onMain { frame(detail) }
+    }
+
+    private fun diagnoseSystemSwipe(activity: MainActivity) {
+        val (width, height) = onMain { activity.window.decorView.let { it.width to it.height } }
+        val output = instrumentation.uiAutomation.executeShellCommand("input touchscreen swipe 4 ${height / 2} ${width * 3 / 4} ${height / 2} 340")
+        ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+        SystemClock.sleep(650)
+        Log.i(TAG, "Shell swipe ended at destination ${onMain { activity.navigationController().currentDestination?.id }}")
     }
 
     private fun edgeGesture(activity: MainActivity, fromRight: Boolean, check: EdgeGesture.() -> Unit) {
@@ -288,8 +304,17 @@ class PageMotionSystemBackTest {
     }
 
     private fun inject(down: Long, action: Int, x: Float, y: Float, sync: Boolean = true) {
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        val pointer = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val position = MotionEvent.PointerCoords().apply {
+            this.x = x
+            this.y = y
+            pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1f
+            size = 1f
+        }
+        val event = requireNotNull(MotionEvent.obtain(
+            down, SystemClock.uptimeMillis(), action, 1, arrayOf(pointer), arrayOf(position),
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, Display.DEFAULT_DISPLAY, 0, MotionEvent.CLASSIFICATION_NONE,
+        ))
         try {
             assertTrue("Android did not accept touch input $action at ($x, $y)", instrumentation.uiAutomation.injectInputEvent(event, sync))
         } finally { event.recycle() }
