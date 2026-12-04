@@ -76,10 +76,12 @@ internal data class GridAnchor(
 
     fun animator(view: View, container: View, sourceGrid: PlaylistGrid?, entering: Boolean): Animator? {
         val currentViewport = container.windowBounds() ?: return null
-        if (!entering && sourceGrid == null) return null
-        val currentBounds = if (!entering && sourceGrid != null && sourceGrid.childCount > 0) {
-            sourceGrid.visibleCard(cardTag)?.windowBounds()?.takeIf { it.intersect(currentViewport) } ?: return null
-        } else {
+        val liveBounds = if (!entering && sourceGrid != null && sourceGrid.isAttachedToWindow &&
+            sourceGrid.isLaidOut && !sourceGrid.isLayoutRequested && sourceGrid.childCount > 0) {
+            val card = sourceGrid.visibleCard(cardTag) ?: return null
+            card.windowBounds()?.takeIf { it.intersect(currentViewport) }
+        } else null
+        val currentBounds = liveBounds ?: run {
             if (currentViewport != viewport) return null
             Rect(bounds)
         }

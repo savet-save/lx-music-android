@@ -4,12 +4,17 @@ import android.animation.ValueAnimator
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.widget.EditText
 import android.widget.Switch
+import androidx.activity.BackEventCompat
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
+import androidx.navigation.fragment.NavHostFragment
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -55,6 +60,17 @@ class PageMotionSystemBackTest {
                 assertTrue("The emulator must enable Animator durations", ValueAnimator.areAnimatorsEnabled())
                 assertTrue("Predictive back defaults to enabled", AppPreferences(activity).predictiveBack)
                 configureFixture(activity, search)
+                val host = activity.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
+                host.childFragmentManager.addOnBackStackChangedListener(object : FragmentManager.OnBackStackChangedListener {
+                    override fun onBackStackChanged() = Unit
+                    override fun onBackStackChangeStarted(fragment: Fragment, pop: Boolean) {
+                        if (pop) Log.i(TAG, "Fragment back started: ${fragment.javaClass.simpleName}")
+                    }
+                    override fun onBackStackChangeProgressed(backEvent: BackEventCompat) {
+                        Log.i(TAG, "Fragment back progress=${backEvent.progress}, x=${backEvent.touchX}, edge=${backEvent.swipeEdge}")
+                    }
+                    override fun onBackStackChangeCancelled() { Log.i(TAG, "Fragment back cancelled") }
+                })
             }
             waitFor("the source grid") { (root.findViewWithTag<PlaylistGrid>(gridTag)?.childCount ?: 0) >= 2 }
 
@@ -210,10 +226,21 @@ class PageMotionSystemBackTest {
             activity.window.decorView.findViewWithTag<PlaylistGrid>(tag)?.let { it.isShown && it.childCount >= 2 } == true
 
     private fun movingFrame(activity: MainActivity, detail: View): Frame {
-        waitFor("the live detail to respond to the system edge gesture") {
-            val frame = frame(detail)
-            activity.navigationController().currentDestination?.id == R.id.playlist_songs &&
-                detail.isAttachedToWindow && frame.scale < .99f && frame.alpha < .99f && detail.clipBounds != null
+        try {
+            waitFor("the live detail to respond to the system edge gesture") {
+                val frame = frame(detail)
+                activity.navigationController().currentDestination?.id == R.id.playlist_songs &&
+                    detail.isAttachedToWindow && frame.scale < .99f && frame.alpha < .99f && detail.clipBounds != null
+            }
+        } catch (failure: AssertionError) {
+            Log.i(TAG, "Timed-out frame: ${onMain { frame(detail) }}")
+            val dump = instrumentation.uiAutomation.executeShellCommand(
+                "dumpsys activity service com.android.systemui/.SystemUIService | grep -A 45 'EdgeBackGestureHandler:'",
+            )
+            ParcelFileDescriptor.AutoCloseInputStream(dump).bufferedReader().useLines { lines ->
+                lines.forEach { Log.i(TAG, it) }
+            }
+            throw failure
         }
         return onMain { frame(detail) }
     }
@@ -222,7 +249,7 @@ class PageMotionSystemBackTest {
         val (width, y) = onMain { activity.window.decorView.let { it.width.toFloat() to it.height * .51f } }
         val gesture = EdgeGesture(width, y, fromRight)
         try {
-            gesture.moveTo(.14f)
+            gesture.moveTo(.23f)
             gesture.check()
         } finally {
             if (!gesture.finished) gesture.finish(commit = false)
@@ -231,13 +258,18 @@ class PageMotionSystemBackTest {
 
     private inner class EdgeGesture(private val width: Float, private val y: Float, fromRight: Boolean) {
         private val down = SystemClock.uptimeMillis()
-        private val edge = if (fromRight) width - 2f else 1f
+        private val edge = if (fromRight) width - 12f else 12f
         private val direction = if (fromRight) -1 else 1
         private var distance = 0f
         var finished = false
             private set
 
-        init { inject(down, MotionEvent.ACTION_DOWN, edge, y) }
+        init {
+            inject(down, MotionEvent.ACTION_DOWN, edge, y, sync = false)
+            SystemClock.sleep(14)
+            distance = width * .045f
+            inject(down, MotionEvent.ACTION_MOVE, edge + distance * direction, y, sync = false)
+        }
 
         fun moveTo(fraction: Float) {
             val end = width * fraction
@@ -245,7 +277,7 @@ class PageMotionSystemBackTest {
             for (step in 1..12) {
                 SystemClock.sleep(20)
                 distance = start + (end - start) * step / 12
-                inject(down, MotionEvent.ACTION_MOVE, edge + distance * direction, y)
+                inject(down, MotionEvent.ACTION_MOVE, edge + distance * direction, y, sync = false)
             }
         }
 
@@ -255,11 +287,11 @@ class PageMotionSystemBackTest {
         }
     }
 
-    private fun inject(down: Long, action: Int, x: Float, y: Float) {
+    private fun inject(down: Long, action: Int, x: Float, y: Float, sync: Boolean = true) {
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         try {
-            assertTrue("Android did not accept touch input $action at ($x, $y)", instrumentation.uiAutomation.injectInputEvent(event, true))
+            assertTrue("Android did not accept touch input $action at ($x, $y)", instrumentation.uiAutomation.injectInputEvent(event, sync))
         } finally { event.recycle() }
     }
 
