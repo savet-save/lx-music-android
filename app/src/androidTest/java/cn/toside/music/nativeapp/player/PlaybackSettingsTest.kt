@@ -649,6 +649,97 @@ class PlaybackSettingsTest {
         override fun close() { finishFirstLoad.countDown(); server.close(); sockets.forEach { it.close() }; worker.join(1000) }
     }
 
+    @Test fun orderedPrefetchSkipsCompleteAudioAndMakesTheNextMissingSongPlayableOffline() = runBlocking {
+        withQualityPlayback { fixture, song ->
+            val bytes = fixture.file.readBytes()
+            val alreadyCached = song.copy(id = song.id + 1, sourceInfo = """{"songmid":"${song.id + 1}"}""")
+            val quality = "flac24bit"
+            val cache = cacheAudio(alreadyCached, quality, Uri.parse("http://127.0.0.1:1/already.wav"), bytes)
+            try {
+                RangeAudioServer(bytes, failures = 0).use { server ->
+                    fixture.player.importExclusiveTestSource(qualityScript("return Promise.resolve('${server.uri}');"))
+                    main {
+                        while (fixture.player.state.value.mode != PlayMode.ORDER) fixture.player.cycleMode()
+                        fixture.player.play(listOf(fixture.song, alreadyCached, song), 0)
+                    }
+                    waitFor { cache.cachedUri(AudioStreamCache.key(song, quality)) != null }
+                    assertEquals(fixture.song.id, fixture.player.state.value.song?.id)
+                    assertTrue(fixture.player.state.value.playing)
+                }
+                main { fixture.player.next() }
+                waitFor { fixture.player.state.value.song?.id == alreadyCached.id && fixture.player.state.value.playing }
+                main { fixture.player.next() }
+                waitFor { fixture.player.state.value.song?.id == song.id && fixture.player.state.value.playing }
+            } finally {
+                main { fixture.player.clearQueue() }
+                cache.remove(AudioStreamCache.key(alreadyCached, quality))
+            }
+        }
+    }
+
+    @Test fun shuffleUsesTheReservedSongWhenTheUserSkipsDuringPrefetch() = runBlocking {
+        withQualityPlayback { fixture, song ->
+            val other = song.copy(id = song.id + 1, sourceInfo = """{"songmid":"${song.id + 1}"}""")
+            val songs = listOf(fixture.song, song, other)
+            try {
+                RangeAudioServer(fixture.file.readBytes(), failures = 0, stallFirstLoad = true).use { server ->
+                    fixture.player.importExclusiveTestSource(qualityScript("return Promise.resolve('${server.uri}');"))
+                    main {
+                        while (fixture.player.state.value.mode != PlayMode.SHUFFLE) fixture.player.cycleMode()
+                        fixture.player.play(songs, 0)
+                    }
+                    waitFor { server.firstLoadStalled.count == 0L }
+                    var selected: Song? = null
+                    lateinit var transfer: Job
+                    main {
+                        val reserved = field(fixture.player, "reservedShuffleIndex") as Int
+                        selected = songs[reserved]
+                        transfer = field(fixture.player, "prefetchJob") as Job
+                        fixture.player.next()
+                    }
+                    withTimeout(4_000) { transfer.join() }
+                    assertTrue(transfer.isCancelled)
+                    waitFor { fixture.player.state.value.playing && fixture.player.state.value.song?.id == selected?.id }
+                }
+            } finally {
+                main { fixture.player.clearQueue() }
+                fixture.player.stopPrefetchForCacheClear()
+                AudioStreamCache.existing()?.remove(AudioStreamCache.key(other, "flac24bit"))
+            }
+        }
+    }
+
+    @Test fun disablingPrefetchCancelsTheTransferWhileTheCurrentSongKeepsPlaying() = runBlocking {
+        withQualityPlayback { fixture, song ->
+            RangeAudioServer(fixture.file.readBytes(), failures = 0, stallFirstLoad = true).use { server ->
+                fixture.player.importExclusiveTestSource(qualityScript("return Promise.resolve('${server.uri}');"))
+                main {
+                    while (fixture.player.state.value.mode != PlayMode.ORDER) fixture.player.cycleMode()
+                    fixture.player.play(listOf(fixture.song, song), 0)
+                }
+                waitFor { server.firstLoadStalled.count == 0L }
+                main { fixture.activity.openSettings("playback") }
+                waitFor { fixture.activity.settingsFragment()?.view != null }
+                lateinit var transfer: Job
+                main {
+                    transfer = field(fixture.player, "prefetchJob") as Job
+                    val content = requireNotNull(fixture.activity.settingsFragment()?.view)
+                    val toggle = content.findViewWithTag<Switch>("settings-${AppPreferences.PREFETCH_NEXT_TRACK}")
+                    assertTrue(toggle.isChecked)
+                    toggle.performClick()
+                    assertFalse(toggle.isChecked)
+                }
+                withTimeout(4_000) { transfer.join() }
+                assertTrue(transfer.isCancelled)
+                assertEquals(fixture.song.id, fixture.player.state.value.song?.id)
+                assertTrue(fixture.player.state.value.playing)
+                delay(2_500)
+                assertEquals(1, server.requests.size)
+                assertNull(AudioStreamCache.existing()?.cachedUri(AudioStreamCache.key(song, "flac24bit")))
+            }
+        }
+    }
+
     @Test fun slowSeekRangeCanFinishAfterTheFormerTimeoutWithoutRequestingAnotherUrl() = runBlocking {
         withQualityPlayback { fixture, song ->
             RangeAudioServer(fixture.file.readBytes(), failures = 0, stallFirstLoad = true, seekDelayMs = 8500).use { server ->

@@ -112,6 +112,9 @@ internal class NativeAudioPlayer(context: Context, cache: AudioStreamCache?, pri
     }
     val preparing get() = engine.playbackState == Player.STATE_BUFFERING || engine.playbackState == Player.STATE_IDLE
     val isPlaying get() = engine.isPlaying
+    val hasPrefetchBuffer: Boolean
+        get() = !engine.isLoading && (engine.bufferedPosition >= duration && duration > 0 ||
+            engine.totalBufferedDuration >= 15_000 * engine.playbackParameters.speed)
     val position get() = engine.currentPosition.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
     val duration get() = engine.duration.takeIf { it != C.TIME_UNSET }?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt() ?: 0
     fun playbackLevel() = levels.at(engine.currentPosition)

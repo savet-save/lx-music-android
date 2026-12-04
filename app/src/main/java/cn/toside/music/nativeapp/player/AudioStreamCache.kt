@@ -16,6 +16,7 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
@@ -29,15 +30,18 @@ import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** One process-wide cache avoids overlapping SimpleCache directory locks across service restarts. */
-internal class AudioStreamCache(private val context: Context, directory: File = context.cacheDir.resolve("audio-stream")) : AutoCloseable {
+internal class AudioStreamCache(private val context: Context, private val directory: File = context.cacheDir.resolve("audio-stream")) : AutoCloseable {
     private val evictor = AdjustableLruEvictor(AppPreferences(context).audioCacheBytes)
     private val database = StandaloneDatabaseProvider(context)
     internal val cache = SimpleCache(directory, evictor, database)
@@ -45,6 +49,7 @@ internal class AudioStreamCache(private val context: Context, directory: File = 
         .connectTimeout(13, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).build()
     private val recoveryClient = httpClient.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS)).build()
+    private val prefetchMutex = Mutex()
     fun dataSource(headers: Map<String, String> = emptyMap(), listener: TransferListener? = null,
         readFromStart: () -> Boolean = { false },
         freshConnection: () -> Boolean = { false },
@@ -98,6 +103,47 @@ internal class AudioStreamCache(private val context: Context, directory: File = 
         return cache.getContentMetadata(key).get("native_uri", "")?.takeIf { it.isNotBlank() }?.let(Uri::parse)
     }
     internal fun hasCachedStart(key: String): Boolean = cache.isCached(key, 0, 1)
+
+    /** Only one speculative writer runs, including while a previous service is tearing down. */
+    internal suspend fun prefetch(uri: Uri, key: String, headers: Map<String, String>, limit: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!prefetchMutex.tryLock()) return@withContext false
+            try {
+                val budget = minOf(limit, directory.usableSpace)
+                val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+                if (budget <= 0 || length > budget) return@withContext false
+                suspendCancellableCoroutine { continuation ->
+                    val upstream = AtomicReference<Call?>()
+                    val reader = dataSource(headers, onCall = { call ->
+                        upstream.set(call)
+                        if (!continuation.isActive) call.cancel()
+                    }).createDataSource()
+                    val request = DataSpec.Builder().setUri(uri).setKey(key)
+                        .setFlags(DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build()
+                    val writer = CacheWriter(reader, request, null) { requestLength, cached, _ ->
+                        if (requestLength > budget || requestLength == C.LENGTH_UNSET.toLong() && cached >= budget) {
+                            throw IOException("Prefetch exceeded the audio cache budget")
+                        }
+                    }
+                    continuation.invokeOnCancellation {
+                        writer.cancel()
+                        upstream.getAndSet(null)?.cancel()
+                    }
+                    val result = try {
+                        writer.cache()
+                        Result.success(cachedUri(key) != null)
+                    } catch (error: IOException) {
+                        Result.failure(error)
+                    } finally {
+                        runCatching { reader.close() }
+                    }
+                    continuation.resumeWith(result)
+                }
+            } finally {
+                prefetchMutex.unlock()
+            }
+        }
+
     fun remember(key: String, uri: Uri, bitrate: Long? = null, durationMs: Long? = null, trackId: Long? = null,
         resetRedirect: Boolean = false) {
         val previous = cache.getContentMetadata(key)

@@ -265,6 +265,8 @@ internal class SettingsPage(
         }
         row.tag = "settings-playback-quality"
         toggle(R.string.settings_auto_lower_quality, "player.autoLowerQuality", true)
+        toggle(R.string.settings_prefetch_next_track, AppPreferences.PREFETCH_NEXT_TRACK, true,
+            description = R.string.settings_prefetch_next_track_description)
         player()?.let { service ->
             content.addView(equalizerSettingsContent(activity, styles, palette, layout, service), LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = dp(12)
@@ -562,7 +564,10 @@ internal class SettingsPage(
         }
         fun clear(title: Int, block: suspend () -> Unit) = action(text(title)) { updateAfter(block) }
         clear(R.string.ui_12ccb655405b, cache::clearResources)
-        clear(R.string.ui_26cc8d0af3e5, cache::clearPlayback).tag = "settings-clear-playback-cache"
+        clear(R.string.ui_26cc8d0af3e5) {
+            player()?.stopPrefetchForCacheClear()
+            cache.clearPlayback()
+        }.tag = "settings-clear-playback-cache"
         clear(R.string.karaoke_cache_clear, cache::clearKaraoke).tag = "settings-clear-karaoke-cache"
         clear(R.string.ui_a84c68e6881a) { cache.clearLyrics(); refresh() }
         action(text(R.string.update_cache_clear)) {
@@ -607,9 +612,13 @@ internal class SettingsPage(
         parent.addView(row, LinearLayout.LayoutParams(-1, -2)); divider(parent)
         return row
     }
-    private fun toggle(title: Int, key: String, fallback: Boolean = false) {
+    private fun toggle(title: Int, key: String, fallback: Boolean = false, description: Int? = null) {
         val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(dp(4), dp(8), dp(4), dp(8)) }
-        row.addView(label(text(title)), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
+        val labels = if (description == null) label(text(title)) else column().apply {
+            addView(label(text(title)))
+            addView(label(text(description), 12f, palette.muted).apply { setPadding(0, dp(6), 0, 0) })
+        }
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
         @Suppress("UseSwitchCompatOrMaterialCode")
         val toggle = Switch(activity).apply {
             tag = "settings-$key"; contentDescription = text(title); isChecked = preferences.bool(key, fallback)

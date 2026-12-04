@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_prefetch_next_track">Cache next song in advance</string>
+    <string name="settings_prefetch_next_track_description">Caches one full song in advance once playback is stable. This increases data usage.</string>
+</resources>

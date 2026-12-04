@@ -42,6 +42,7 @@ internal class AppPreferences(context: Context, name: String = "app-settings") {
     val commentImageLimitMiB get() = string("common.commentImageMaxSize", "16").toIntOrNull()?.coerceIn(1, 32) ?: 16
     val commentImageMaxBytes get() = commentImageLimitMiB * 1024 * 1024
     val recordHistory get() = bool("player.recordHistory", true)
+    val prefetchNextTrack get() = bool(PREFETCH_NEXT_TRACK, true)
     val autoCleanQueue get() = bool("player.isAutoCleanPlayedList")
     val autoLowerQuality get() = bool("player.autoLowerQuality", true)
     val audioOffload get() = bool("player.isEnableAudioOffload")
@@ -52,4 +53,8 @@ internal class AppPreferences(context: Context, name: String = "app-settings") {
     val menuOnRight get() = string("common.drawerLayoutPosition", "left") == "right"
     val showBack get() = bool("common.showBackBtn")
     val showExit get() = bool("common.showExitBtn", true)
+
+    companion object {
+        const val PREFETCH_NEXT_TRACK = "player.prefetchNextTrack"
+    }
 }
