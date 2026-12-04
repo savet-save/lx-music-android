@@ -608,9 +608,13 @@ internal class SettingsPage(
         parent.addView(row, LinearLayout.LayoutParams(-1, -2)); divider(parent)
         return row
     }
-    private fun toggle(title: Int, key: String, fallback: Boolean = false) {
+    private fun toggle(title: Int, key: String, fallback: Boolean = false, description: Int? = null) {
         val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(dp(4), dp(8), dp(4), dp(8)) }
-        row.addView(label(text(title)), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
+        val labels = if (description == null) label(text(title)) else column().apply {
+            addView(label(text(title)))
+            addView(label(text(description), 12f, palette.muted).apply { setPadding(0, dp(6), 0, 0) })
+        }
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
         @Suppress("UseSwitchCompatOrMaterialCode")
         val toggle = Switch(activity).apply {
             tag = "settings-$key"; contentDescription = text(title); isChecked = preferences.bool(key, fallback)
