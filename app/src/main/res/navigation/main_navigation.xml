@@ -4,8 +4,9 @@
     android:id="@+id/main_navigation" app:startDestination="@id/music_page">
     <fragment android:id="@+id/music_page" android:name="cn.toside.music.nativeapp.ui.MusicPageFragment" />
     <fragment android:id="@+id/playlist_browser" android:name="cn.toside.music.nativeapp.ui.PlaylistBrowserFragment" />
-    <fragment android:id="@+id/playlist_songs" android:name="cn.toside.music.nativeapp.ui.MusicPageFragment" />
+    <fragment android:id="@+id/playlist_songs" android:name="cn.toside.music.nativeapp.ui.PlaylistSongsFragment" />
     <fragment android:id="@+id/charts_page" android:name="cn.toside.music.nativeapp.ui.ChartsFragment" />
     <fragment android:id="@+id/downloads_page" android:name="cn.toside.music.nativeapp.ui.DownloadsFragment" />
+    <fragment android:id="@+id/listening_stats_page" android:name="cn.toside.music.nativeapp.ui.ListeningStatsFragment" />
     <fragment android:id="@+id/settings_page" android:name="cn.toside.music.nativeapp.ui.SettingsFragment" />
 </navigation>

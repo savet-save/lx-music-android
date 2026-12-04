@@ -1,0 +1,4 @@
+<resources>
+    <integer name="page_transition_duration">220</integer>
+    <integer name="grid_page_transition_duration">300</integer>
+</resources>

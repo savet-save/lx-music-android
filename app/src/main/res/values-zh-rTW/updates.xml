@@ -3,6 +3,10 @@
     <string name="update_download">下載原生版更新</string>
     <string name="update_install">驗證並安裝更新</string>
     <string name="update_cancel">取消並清除更新下載</string>
+    <string name="update_cache_usage">更新安裝套件快取：%1$s</string>
+    <string name="update_cache_clear">清除更新安裝套件快取</string>
+    <string name="update_cache_clear_confirm">清除會取消進行中或等待中的更新下載，並刪除已下載的安裝套件和續傳檔案。之後需要重新下載更新。</string>
+    <string name="update_cache_clear_failed">無法刪除部分更新快取檔案</string>
     <string name="update_ignore">忽略此版本</string>
     <string name="update_no_apk">發佈中沒有原生安裝包</string>
     <string name="update_edition_invalid">更新套件與目前安裝的模型版本類型不一致</string>
@@ -21,6 +25,16 @@
     <string name="update_ready">更新已下載，安裝前將驗證檔案和應用簽章</string>
     <string name="update_download_error">更新下載失敗（原因 %1$d）</string>
     <string name="update_progress">正在下載更新：%1$s / %2$s</string>
+    <string name="update_progress_unknown">正在下載更新：已下載 %1$s</string>
     <string name="update_waiting">更新下載正在等待網路或系統排程</string>
+    <string name="update_waiting_unmetered">更新將在連線至 Wi-Fi 等非計量付費網路後下載</string>
+    <string name="update_schedule_failed">無法啟動更新下載，請重試</string>
+    <string name="update_metered_title">要透過計量付費網路下載更新嗎？</string>
+    <string name="update_metered_size">目前的網路可能會產生數據費用，更新安裝套件約為 %1$s。</string>
+    <string name="update_metered_unknown">目前的網路可能會產生數據費用，暫時無法取得更新安裝套件大小。</string>
+    <string name="update_wait_unmetered">等待 Wi-Fi</string>
+    <string name="update_continue_download">繼續下載</string>
+    <string name="update_resume">繼續下載更新</string>
+    <string name="update_saved_partial">下載中斷，已保留 %1$s，重試時會嘗試續傳。</string>
     <string name="update_auto_check">啟動時自動檢查原生版更新</string>
 </resources>

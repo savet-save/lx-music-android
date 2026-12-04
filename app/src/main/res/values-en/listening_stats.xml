@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listening_stats_title">Listening stats</string>
+    <string name="listening_stats_options">Statistics options</string>
+    <string name="listening_stats_day">Day</string>
+    <string name="listening_stats_month">Month</string>
+    <string name="listening_stats_year">Year</string>
+    <string name="listening_stats_date_day" formatted="false">MMM d, yyyy</string>
+    <string name="listening_stats_date_month" formatted="false">MMMM yyyy</string>
+    <string name="listening_stats_date_year" formatted="false">yyyy</string>
+    <string name="listening_stats_previous">Previous period</string>
+    <string name="listening_stats_next">Next period</string>
+    <string name="listening_stats_loading">Loading stats…</string>
+    <string name="listening_stats_track_average">Average per play</string>
+    <string name="listening_stats_daily_average">Daily average</string>
+    <string name="listening_stats_total">Total listening time</string>
+    <string name="listening_stats_empty">No listening activity in this period.</string>
+    <string name="listening_stats_recording_off">Playback history is off. Turn it on to record listening activity.</string>
+    <string name="listening_stats_trend">Listening trend</string>
+    <string name="listening_stats_tracks">Most played songs</string>
+    <string name="listening_stats_artists">Top artists</string>
+    <string name="listening_stats_no_tracks">No qualifying plays in this period.</string>
+    <string name="listening_stats_no_artists">No artist activity in this period.</string>
+    <plurals name="listening_stats_plays">
+        <item quantity="one">%1$d play</item>
+        <item quantity="other">%1$d plays</item>
+    </plurals>
+    <string name="listening_stats_unavailable">Listening stats are temporarily unavailable.</string>
+    <string name="listening_stats_duration_hours">%1$d h %2$d min</string>
+    <string name="listening_stats_duration_minutes">%1$d min</string>
+    <string name="listening_stats_duration_seconds">%1$d s</string>
+    <string name="listening_stats_bucket_day" formatted="false">MMM d</string>
+    <string name="listening_stats_bucket_month" formatted="false">MMM</string>
+    <string name="listening_stats_bucket_detail">%1$s, %2$s</string>
+    <string name="listening_stats_clear">Clear listening stats</string>
+    <string name="listening_stats_clear_confirm">Clear all listening times and rankings on this device?</string>
+</resources>

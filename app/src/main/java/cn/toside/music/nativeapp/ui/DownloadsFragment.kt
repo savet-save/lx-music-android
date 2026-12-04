@@ -18,7 +18,6 @@ import android.widget.ListView
 import android.widget.TextView
 import cn.toside.music.nativeapp.utils.ToastUtils
 import androidx.core.widget.doAfterTextChanged
-import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -32,7 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class DownloadsFragment : Fragment() {
+class DownloadsFragment : PageFragment() {
     private enum class Filter(val label: Int) {
         ALL(R.string.download_all), ACTIVE(R.string.download_active), PAUSED(R.string.download_paused),
         FAILED(R.string.download_errors), COMPLETE(R.string.download_complete);
@@ -54,8 +53,11 @@ class DownloadsFragment : Fragment() {
     private var filter = Filter.ALL
     private var query = ""
     private var tasks = emptyList<DownloadTask>()
+    private var hasLoaded = false
+    private var loadFailed = false
     private var list: ListView? = null
     private var empty: TextView? = null
+    private var emptyContent: LoadingContent? = null
     private var adapter: TaskAdapter? = null
     private val tabs = mutableMapOf<Filter, Pair<TextView, View>>()
     private var pendingPosition: Pair<Int, Int>? = null
@@ -88,10 +90,14 @@ class DownloadsFragment : Fragment() {
                     tag = "downloads-list"; divider = null; itemsCanFocus = true
                     adapter = TaskAdapter().also { this@DownloadsFragment.adapter = it }
                 }.also { addView(it, FrameLayout.LayoutParams(-1, -1)) }
-                empty = styles.label(getString(R.string.download_loading), 14f, palette.muted).apply {
+                val emptyLabel = styles.label("", 14f, palette.muted).apply {
                     tag = "downloads-empty"; gravity = Gravity.CENTER; maxLines = 3; setPadding(dp(16), 0, dp(16), 0)
-                }.also { addView(it, FrameLayout.LayoutParams(-1, -1)) }
-                list?.emptyView = empty
+                }.also { empty = it }
+                emptyContent = LoadingContent(context, emptyLabel,
+                    LoadingSkeleton(context, palette, LoadingSkeleton.Kind.DOWNLOADS, wide = wide), getString(R.string.download_loading))
+                    .also { addView(it, FrameLayout.LayoutParams(-1, -1)) }
+                list?.emptyView = emptyContent
+                render()
             }, LinearLayout.LayoutParams(-1, 0, 1f))
         }
     }
@@ -173,16 +179,21 @@ class DownloadsFragment : Fragment() {
     }
 
     private suspend fun refresh() {
-        try { tasks = downloads.list(); render() }
+        try { tasks = downloads.list(); hasLoaded = true; loadFailed = false; render() }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { empty?.text = getString(R.string.download_load_error) }
+        catch (_: Exception) { loadFailed = true; render() }
     }
 
     private fun render(resetScroll: Boolean = false) {
         renderTabs()
         val keyword = query.trim()
         val shown = tasks.filter { task -> filter.accepts(task) && "${task.song.title} ${task.song.artist}".contains(keyword, ignoreCase = true) }
-        empty?.text = getString(if (tasks.isEmpty()) R.string.download_empty else R.string.download_no_matches)
+        empty?.text = getString(when {
+            loadFailed -> R.string.download_load_error
+            tasks.isEmpty() -> R.string.download_empty
+            else -> R.string.download_no_matches
+        })
+        emptyContent?.showLoading(!hasLoaded && !loadFailed)
         adapter?.let { if (it.items != shown) { it.items = shown; it.notifyDataSetChanged() } }
         if (resetScroll) list?.setSelection(0)
         pendingPosition?.takeIf { shown.isNotEmpty() }?.let { (position, top) ->
@@ -263,7 +274,7 @@ class DownloadsFragment : Fragment() {
 
     override fun onDestroyView() {
         list?.let { pendingPosition = it.firstVisiblePosition to (it.getChildAt(0)?.top ?: 0) }
-        tabs.clear(); list = null; empty = null; adapter = null
+        tabs.clear(); list = null; empty = null; emptyContent = null; adapter = null
         super.onDestroyView()
     }
 

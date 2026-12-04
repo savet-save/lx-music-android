@@ -57,6 +57,10 @@ internal class CommentsContent(context: Context, private val scope: CoroutineSco
         overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
     }
     private val rows = CommentRows()
+    private val emptyContent = LoadingContent(context, LinearLayout(context).apply {
+        tag = "comments-empty"; orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+        addView(message); addView(retry)
+    }, LoadingSkeleton(context, palette, LoadingSkeleton.Kind.COMMENTS), context.getString(R.string.ui_21bd738e0d71))
     private var state: CommentsState? = null
     private var pendingRestore: Parcelable? = null
 
@@ -91,8 +95,7 @@ internal class CommentsContent(context: Context, private val scope: CoroutineSco
         val body = FrameLayout(context)
         list.addFooterView(footer); list.adapter = rows
         body.addView(list, LayoutParams(-1, -1))
-        val empty = LinearLayout(context).apply { tag = "comments-empty"; orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; addView(message); addView(retry) }
-        body.addView(empty, LayoutParams(-1, -1))
+        body.addView(emptyContent, LayoutParams(-1, -1))
         column.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(column, LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL))
         palette.textStyle(this)
@@ -119,13 +122,13 @@ internal class CommentsContent(context: Context, private val scope: CoroutineSco
         }
         source.text = if (value.source.source != value.requested.source) context.getString(R.string.comments_fallback, UiPreferences.sourceName(context, value.source.source)) else ""
         source.visibility = if (source.text.isEmpty()) View.GONE else View.VISIBLE
-        progress.visibility = if (value.loading) View.VISIBLE else View.INVISIBLE
         val empty = value.items.isEmpty()
+        progress.visibility = if (value.loading && !empty) View.VISIBLE else View.INVISIBLE
         list.visibility = if (empty) View.GONE else View.VISIBLE
-        findViewWithTag<View>("comments-empty").visibility = if (empty) View.VISIBLE else View.GONE
+        emptyContent.visibility = if (empty) View.VISIBLE else View.GONE
+        emptyContent.showLoading(empty && value.loading)
         message.text = when {
             value.error != null -> context.getString(R.string.ui_e6e79ef974ed, value.error)
-            value.loading -> context.getString(R.string.ui_21bd738e0d71)
             else -> context.getString(R.string.comments_empty)
         }
         retry.visibility = if (!value.loading && value.error != null) View.VISIBLE else View.GONE

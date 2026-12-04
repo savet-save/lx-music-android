@@ -72,20 +72,20 @@ class SearchHistoryFragment : Fragment() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         private val retry = action(getString(R.string.ui_b8784c8dd563), "search-trending-retry", ::loadTrending)
-        private val empty = LinearLayout(context).apply {
+        private val emptyContent = LoadingContent(context, LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
             setPaddingRelative(inset, 0, inset, 0)
             addView(message, LayoutParams(-1, -2))
             addView(retry, LayoutParams(-2, -2))
-        }
+        }, LoadingSkeleton(context, palette, LoadingSkeleton.Kind.TERMS), getString(R.string.ui_fa0ead846beb))
         private val list = ListView(context).apply {
             tag = "search-history-list"
             divider = null
             selector = styles.touch()
             setDrawSelectorOnTop(true)
             adapter = termsAdapter
-            emptyView = empty
+            emptyView = emptyContent
             setOnItemClickListener { _, _, position, _ -> host.searchFromHistory(termsAdapter.getItem(position)) }
             setOnItemLongClickListener { _, _, position, _ ->
                 if (showingTrending) false else {
@@ -124,7 +124,7 @@ class SearchHistoryFragment : Fragment() {
             addView(hint, LayoutParams(-1, -2))
             addView(FrameLayout(context).apply {
                 addView(list, FrameLayout.LayoutParams(-1, -1))
-                addView(empty, FrameLayout.LayoutParams(-1, -1))
+                addView(emptyContent, FrameLayout.LayoutParams(-1, -1))
             }, LayoutParams(-1, 0, 1f))
             palette.textStyle(this)
         }
@@ -172,10 +172,10 @@ class SearchHistoryFragment : Fragment() {
             clear.visibility = if (showHistoryActions) View.VISIBLE else View.GONE
             hint.visibility = clear.visibility
             retry.visibility = if (showingTrending && trendingError != null) View.VISIBLE else View.GONE
+            emptyContent.showLoading(showingTrending && trendingError == null && trendingTerms == null)
             message.text = when {
                 !showingTrending -> getString(R.string.search_history_empty)
                 trendingError != null -> trendingError
-                trendingTerms == null -> getString(R.string.ui_fa0ead846beb)
                 else -> getString(R.string.ui_50933f24c7aa)
             }
             styleTab(historyTab, !showingTrending)

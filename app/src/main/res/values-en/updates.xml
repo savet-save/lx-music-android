@@ -3,6 +3,10 @@
     <string name="update_download">Download native update</string>
     <string name="update_install">Verify and install update</string>
     <string name="update_cancel">Cancel and clear update download</string>
+    <string name="update_cache_usage">Update APK cache: %1$s</string>
+    <string name="update_cache_clear">Clear update APK cache</string>
+    <string name="update_cache_clear_confirm">This cancels any active or queued update download and deletes downloaded APKs and partial files. You will need to download the update again.</string>
+    <string name="update_cache_clear_failed">Some update cache files could not be deleted</string>
     <string name="update_ignore">Ignore this version</string>
     <string name="update_no_apk">The release has no native APK</string>
     <string name="update_edition_invalid">The update does not match the installed model edition</string>
@@ -21,6 +25,16 @@
     <string name="update_ready">Update downloaded. The file and signing certificate will be checked before installation.</string>
     <string name="update_download_error">Update download failed (reason %1$d)</string>
     <string name="update_progress">Downloading update: %1$s / %2$s</string>
+    <string name="update_progress_unknown">Downloading update: %1$s downloaded</string>
     <string name="update_waiting">Update download is waiting for the network or system scheduler</string>
+    <string name="update_waiting_unmetered">The update will download on Wi-Fi or another unmetered network</string>
+    <string name="update_schedule_failed">Could not start the update download. Try again.</string>
+    <string name="update_metered_title">Download the update on a metered network?</string>
+    <string name="update_metered_size">Data charges may apply on this network. The update is about %1$s.</string>
+    <string name="update_metered_unknown">Data charges may apply on this network. The update size is currently unavailable.</string>
+    <string name="update_wait_unmetered">Wait for Wi-Fi</string>
+    <string name="update_continue_download">Download now</string>
+    <string name="update_resume">Resume update download</string>
+    <string name="update_saved_partial">Download interrupted. %1$s is saved for retrying.</string>
     <string name="update_auto_check">Check for native updates on startup</string>
 </resources>

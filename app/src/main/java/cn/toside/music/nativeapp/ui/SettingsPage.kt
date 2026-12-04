@@ -1,6 +1,7 @@
 package cn.toside.music.nativeapp.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -246,6 +247,7 @@ internal class SettingsPage(
         toggle(R.string.ui_c9edbe7646fb, "common.showExitBtn", true)
         choice(R.string.ui_d715550e650d, "common.drawerLayoutPosition", arrayOf(text(R.string.ui_6a24b14f33c7), text(R.string.ui_1cf1d4d0b24b)), arrayOf("left", "right"), "left")
         toggle(R.string.home_page_swipe, "common.homePageScroll", true)
+        toggle(R.string.settings_predictive_back, AppPreferences.PREDICTIVE_BACK, true, R.string.settings_predictive_back_hint)
         toggle(R.string.reserve_status_bar, "common.alwaysKeepStatusbarHeight")
         toggle(R.string.ui_e3b61ed71904, "common.allowProgressBarSeek", true)
         toggle(R.string.ui_d7295a6e9a5a, "common.autoHidePlayBar")
@@ -264,6 +266,8 @@ internal class SettingsPage(
         }
         row.tag = "settings-playback-quality"
         toggle(R.string.settings_auto_lower_quality, "player.autoLowerQuality", true)
+        toggle(R.string.settings_prefetch_next_track, AppPreferences.PREFETCH_NEXT_TRACK, true,
+            description = R.string.settings_prefetch_next_track_description)
         player()?.let { service ->
             content.addView(equalizerSettingsContent(activity, styles, palette, layout, service), LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = dp(12)
@@ -538,8 +542,10 @@ internal class SettingsPage(
         fun size(bytes: Long) = Formatter.formatShortFileSize(activity, bytes)
         suspend fun updateSize() {
             val audio = cache.audioUsage()
-            status.text = activity.getString(R.string.ui_31b0dd704fee, size(audio.playbackBytes), size(audio.karaokeBytes),
+            val mediaUsage = activity.getString(R.string.ui_31b0dd704fee, size(audio.playbackBytes), size(audio.karaokeBytes),
                 size(cache.resourceBytes()), size(cache.lyricBytes()))
+            val updateUsage = activity.getString(R.string.update_cache_usage, size(cache.updateBytes()))
+            status.text = "$mediaUsage\n$updateUsage"
         }
         fun updateAfter(block: suspend () -> Unit) {
             scope.launch {
@@ -559,9 +565,20 @@ internal class SettingsPage(
         }
         fun clear(title: Int, block: suspend () -> Unit) = action(text(title)) { updateAfter(block) }
         clear(R.string.ui_12ccb655405b, cache::clearResources)
-        clear(R.string.ui_26cc8d0af3e5, cache::clearPlayback).tag = "settings-clear-playback-cache"
+        clear(R.string.ui_26cc8d0af3e5) {
+            player()?.stopPrefetchForCacheClear()
+            cache.clearPlayback()
+        }.tag = "settings-clear-playback-cache"
         clear(R.string.karaoke_cache_clear, cache::clearKaraoke).tag = "settings-clear-karaoke-cache"
         clear(R.string.ui_a84c68e6881a) { cache.clearLyrics(); refresh() }
+        action(text(R.string.update_cache_clear)) {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.update_cache_clear)
+                .setMessage(R.string.update_cache_clear_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.update_cache_clear) { _, _ -> updateAfter(cache::clearUpdates) }
+                .show()
+        }.tag = "settings-clear-update-cache"
         val matches = note(activity.getString(R.string.matching_cache_count, player()?.matchingCacheCount ?: 0))
         action(text(R.string.matching_cache_clear)) { player()?.clearMatchingCache(); matches.text = activity.getString(R.string.matching_cache_count, player()?.matchingCacheCount ?: 0) }
         action(text(R.string.ui_e4272bc9fe9f)) { scope.launch {
@@ -596,9 +613,13 @@ internal class SettingsPage(
         parent.addView(row, LinearLayout.LayoutParams(-1, -2)); divider(parent)
         return row
     }
-    private fun toggle(title: Int, key: String, fallback: Boolean = false) {
+    private fun toggle(title: Int, key: String, fallback: Boolean = false, description: Int? = null) {
         val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(dp(4), dp(8), dp(4), dp(8)) }
-        row.addView(label(text(title)), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
+        val labels = if (description == null) label(text(title)) else column().apply {
+            addView(label(text(title)))
+            addView(label(text(description), 12f, palette.muted).apply { setPadding(0, dp(6), 0, 0) })
+        }
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
         @Suppress("UseSwitchCompatOrMaterialCode")
         val toggle = Switch(activity).apply {
             tag = "settings-$key"; contentDescription = text(title); isChecked = preferences.bool(key, fallback)

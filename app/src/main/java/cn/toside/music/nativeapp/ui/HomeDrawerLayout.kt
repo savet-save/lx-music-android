@@ -3,15 +3,12 @@ package cn.toside.music.nativeapp.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
-import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import cn.toside.music.nativeapp.R
 import kotlin.math.abs
 
@@ -36,14 +33,14 @@ internal class HomeDrawerLayout(
         addView(panel, LayoutParams(0, -1, if (onRight) Gravity.RIGHT else Gravity.LEFT))
     }
     private var previousFocus: View? = null
-    private var backDispatcher: OnBackInvokedDispatcher? = null
-    private val backCallback = if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { close() } else null
     private var startX = 0f
     private var startY = 0f
     private var swiping = false
     private var closing = false
+    private var previewingBack = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     val isOpen get() = overlay.visibility == View.VISIBLE
+    val canHandleBack get() = isOpen && !closing
 
     init {
         tag = "$tagPrefix-host"
@@ -72,14 +69,6 @@ internal class HomeDrawerLayout(
         panel.translationX = if (animate) (if (onRight) 1 else -1) * panel.layoutParams.width.toFloat() else 0f
         scrim.alpha = if (animate) 0f else 1f
         panel.requestFocus()
-        if (Build.VERSION.SDK_INT >= 33) {
-            backCallback?.let { callback ->
-                findOnBackInvokedDispatcher()?.let { dispatcher ->
-                    dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-                    backDispatcher = dispatcher
-                }
-            }
-        }
         if (animate) {
             panel.animate().translationX(0f).setDuration(200).start()
             scrim.animate().alpha(1f).setDuration(200).start()
@@ -91,11 +80,10 @@ internal class HomeDrawerLayout(
         panel.animate().withEndAction(null).cancel(); scrim.animate().cancel()
         closing = true
         swiping = false
+        previewingBack = false
         onOpenChanged(false)
         content.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
         previousFocus?.requestFocus(); previousFocus = null
-        if (Build.VERSION.SDK_INT >= 33) backCallback?.let { backDispatcher?.unregisterOnBackInvokedCallback(it) }
-        backDispatcher = null
         if (animate) {
             panel.animate().translationX((if (onRight) 1 else -1) * panel.width.toFloat()).setDuration(180)
                 .withEndAction { overlay.visibility = View.GONE; closing = false }.start()
@@ -103,8 +91,27 @@ internal class HomeDrawerLayout(
         } else { overlay.visibility = View.GONE; closing = false }
     }
 
+    fun previewBack(progress: Float) {
+        if (!canHandleBack) return
+        if (!previewingBack) {
+            panel.animate().withEndAction(null).cancel()
+            scrim.animate().cancel()
+            previewingBack = true
+        }
+        val fraction = progress.coerceIn(0f, 1f)
+        panel.translationX = (if (onRight) 1 else -1) * panel.width * fraction
+        scrim.alpha = 1f - fraction
+    }
+
+    fun cancelBackPreview() {
+        if (!previewingBack) return
+        previewingBack = false
+        panel.animate().translationX(0f).setDuration(180).start()
+        scrim.animate().alpha(1f).setDuration(180).start()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (isOpen && event.keyCode == KeyEvent.KEYCODE_BACK) {
+        if (canHandleBack && event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP) close()
             return true
         }

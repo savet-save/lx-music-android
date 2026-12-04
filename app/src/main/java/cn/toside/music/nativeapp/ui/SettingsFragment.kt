@@ -6,12 +6,11 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import cn.toside.music.nativeapp.utils.StoreHelper
 
 /** A full settings screen in the activity back stack, with work owned by its view lifecycle. */
-class SettingsFragment : Fragment() {
+class SettingsFragment : PageFragment() {
     private var page: SettingsPage? = null
     private var pageState: Bundle? = null
     private var preferences: SharedPreferences? = null

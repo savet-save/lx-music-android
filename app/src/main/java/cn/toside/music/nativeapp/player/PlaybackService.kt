@@ -4,6 +4,8 @@ import cn.toside.music.nativeapp.R
 import cn.toside.music.nativeapp.data.AppPreferences
 import cn.toside.music.nativeapp.data.Artwork
 import cn.toside.music.nativeapp.data.DislikeStore
+import cn.toside.music.nativeapp.data.DownloadStatus
+import cn.toside.music.nativeapp.data.DownloadTask
 import cn.toside.music.nativeapp.data.Downloads
 import cn.toside.music.nativeapp.data.LocalTags
 import cn.toside.music.nativeapp.data.QueueSnapshot
@@ -40,6 +42,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -66,8 +69,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +80,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
+import cn.toside.music.nativeapp.utils.StoreHelper
 import org.json.JSONObject
 
 data class PlayerState(val song: Song? = null, val playing: Boolean = false, val preparing: Boolean = false,
@@ -103,10 +109,13 @@ class PlaybackService : Service() {
     internal val queueState: StateFlow<QueueSnapshot?> = mutableQueue
     private var foreground = false
     private var resumeOnFocus = false
+    private var focusVolumeMultiplier = 1f
     private val playWhenReady get() = mutableState.value.playRequested
     private var pendingSeek: Int? = null
     private data class Seek(var target: Int, var refreshed: Boolean = false)
     private var activeSeek: Seek? = null
+    private var mediaPlayerSeeking = false
+    private lateinit var listeningRecorder: ListeningRecorder
     private var seekRecovery: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val localLevels = LocalPlaybackLevels(this, scope)
@@ -130,18 +139,32 @@ class PlaybackService : Service() {
     private var lastBluetoothLine: String? = null
     private var lastLoggedError: String? = null
     private var resolveJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var prefetchStableSince: Long? = null
+    private var prefetchAttempted = false
+    private var reservedShuffleIndex: Int? = null
+    private val prefetchPreferencesListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key in PREFETCH_SETTINGS) resetPrefetch()
+    }
     private var sleepJob: Job? = null
     internal var sleepAfterCurrent = false
         private set
     private var mode = PlayMode.LIST_LOOP
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (preferences.handleAudioFocus) when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> { resumeOnFocus = false; pause() }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                pause()
+                setFocusVolumeMultiplier(1f)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 resumeOnFocus = resumeOnFocus || playWhenReady
                 pausePlayback()
             }
-            AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocus) { resumeOnFocus = false; resume() }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setFocusVolumeMultiplier(0.2f)
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                setFocusVolumeMultiplier(1f)
+                if (resumeOnFocus) { resumeOnFocus = false; resume() }
+            }
         }
     }
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -160,6 +183,7 @@ class PlaybackService : Service() {
         settings = PlayerSettings(applicationContext)
         equalizer = PlaybackEqualizer(applicationContext, audio, settings)
         preferences = AppPreferences(applicationContext)
+        listeningRecorder = ListeningRecorder(cn.toside.music.nativeapp.data.ListeningStats.get(this))
         preferBilibiliSubtitles = preferences.preferBilibiliSubtitles
         matcher = SongMatcher(applicationContext, scope)
         lyrics = Lyrics(applicationContext)
@@ -167,6 +191,9 @@ class PlaybackService : Service() {
         mode = runCatching { PlayMode.valueOf(getSharedPreferences("player", MODE_PRIVATE).getString("mode", null) ?: "LIST_LOOP") }.getOrDefault(PlayMode.LIST_LOOP)
         mutableState.value = mutableState.value.copy(mode = mode, playbackRate = settings.playbackRate, volume = settings.volume)
         userSource = UserSources(applicationContext)
+        StoreHelper.getSP().registerOnSharedPreferenceChangeListener(prefetchPreferencesListener)
+        getSharedPreferences("player", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefetchPreferencesListener)
+        scope.launch { DislikeStore(this@PlaybackService).syncChanges.collect { resetPrefetch() } }
         cn.toside.music.nativeapp.data.DownloadFallbackJob.schedule(applicationContext)
         cn.toside.music.nativeapp.data.Mp3ConversionJob.schedule(applicationContext)
         cn.toside.music.nativeapp.data.Mp3ConversionJob.schedule(applicationContext)
@@ -206,6 +233,8 @@ class PlaybackService : Service() {
         scope.launch {
             while (true) {
                 delay(200)
+                updateListeningStats()
+                updatePrefetch()
                 if (mutableState.value.playing) {
                     updatePosition()
                     if (SystemClock.elapsedRealtime() - lastQueueSaveAt >= POSITION_SAVE_INTERVAL_MS) saveQueue()
@@ -236,6 +265,7 @@ class PlaybackService : Service() {
     }
     internal fun enqueue(songs: List<Song>, next: Boolean = false) {
         if (songs.isEmpty()) return
+        resetPrefetch()
         queueEpoch++
         val additions = songs.toList()
         val insertion = if (next && index >= 0) index + 1 else queue.size
@@ -248,6 +278,7 @@ class PlaybackService : Service() {
     }
     internal fun moveQueued(from: Int, to: Int) {
         if (from !in queue.indices || to !in queue.indices || from == to) return
+        resetPrefetch()
         queueEpoch++
         queue = queue.toMutableList().apply { add(to, removeAt(from)) }
         index = when {
@@ -261,6 +292,7 @@ class PlaybackService : Service() {
     internal fun removeQueued(position: Int) {
         if (position !in queue.indices) return
         if (queue.size == 1) { clearQueue(); return }
+        resetPrefetch()
         queueEpoch++
         val resume = mutableState.value.playing || mutableState.value.preparing && playWhenReady
         val removingCurrent = position == index
@@ -272,6 +304,7 @@ class PlaybackService : Service() {
     }
     private fun selectPausedQueueSong() {
         resolveJob?.cancel(); releasePlayback(); pendingSeek = null
+        listeningRecorder.beginRound()
         activeSeek = null
         playbackSourceSearch?.close(); playbackSourceSearch = null; startup = null
         val song = queue.getOrNull(index)
@@ -280,7 +313,9 @@ class PlaybackService : Service() {
         saveQueue(); publish()
     }
     internal fun clearQueue() {
+        resetPrefetch()
         queueEpoch++; resolveJob?.cancel(); releasePlayback(); pendingSeek = null; resumeOnFocus = false
+        listeningRecorder.beginRound()
         activeSeek = null
         playbackSourceSearch?.close(); playbackSourceSearch = null; startup = null
         queue = emptyList(); index = -1; mutableQueue.value = null
@@ -308,6 +343,7 @@ class PlaybackService : Service() {
     internal suspend fun otherSources(song: Song): List<Song> = matcher.find(song)
     internal fun dismissSourceUpdate() = userSource.dismissUpdate()
     internal fun metadataChanged(song: Song) {
+        resetPrefetch()
         queueEpoch++
         queue = queue.map { if (it.id == song.id && it.source == song.source) song else it }
         if (mutableState.value.song?.let { it.id == song.id && it.source == song.source } == true) {
@@ -316,11 +352,14 @@ class PlaybackService : Service() {
         }
         saveQueue(); publish()
     }
-    internal suspend fun clearSongCache(song: Song) = withContext(Dispatchers.IO) {
-        if (song.source == "local") return@withContext
-        val prefix = AudioStreamCache.key(song, "").removeSuffix(":") + ":"
-        AudioStreamCache.get(this@PlaybackService).removeSong(prefix)
-        matcher.clearSong(song)
+    internal suspend fun clearSongCache(song: Song) {
+        if (song.source == "local") return
+        stopPrefetchForCacheClear()
+        withContext(Dispatchers.IO) {
+            val prefix = AudioStreamCache.key(song, "")
+            AudioStreamCache.get(this@PlaybackService).removeSong(prefix)
+            matcher.clearSong(song)
+        }
     }
     internal fun refreshLyricPreferences() {
         val preferSubtitles = preferences.preferBilibiliSubtitles
@@ -331,7 +370,11 @@ class PlaybackService : Service() {
         desktopLyrics.render(state.value, lyricState.value); publish()
     }
     internal fun refreshPreferences() {
-        if (!preferences.handleAudioFocus) { resumeOnFocus = false; focusRequest?.let { audio.abandonAudioFocusRequest(it) } }
+        if (!preferences.handleAudioFocus) {
+            resumeOnFocus = false
+            focusRequest?.let { audio.abandonAudioFocusRequest(it) }
+            setFocusVolumeMultiplier(1f)
+        }
         else if (state.value.playing && !requestFocus()) pause()
         refreshLyricPreferences()
         scope.launch { withContext(Dispatchers.IO) { AudioStreamCache.existing()?.updateLimit(preferences.audioCacheBytes) } }
@@ -419,6 +462,7 @@ class PlaybackService : Service() {
         }
     }
     fun cycleMode() {
+        resetPrefetch()
         mode = mode.next()
         getSharedPreferences("player", MODE_PRIVATE).edit().putString("mode", mode.name).apply()
         mutableState.value = mutableState.value.copy(mode = mode)
@@ -442,10 +486,19 @@ class PlaybackService : Service() {
     }
     fun setVolume(value: Float) {
         require(value.isFinite() && value in 0f..1f) { message(R.string.playback_volume_range) }
-        if (!mutableState.value.preparing && mutableState.value.error == null) player?.setVolume(value, value)
-        nativePlayer?.volume(value)
+        applyPlaybackVolume(value)
         settings.setVolume(value)
         mutableState.value = mutableState.value.copy(volume = value)
+    }
+    private fun setFocusVolumeMultiplier(multiplier: Float) {
+        if (focusVolumeMultiplier == multiplier) return
+        focusVolumeMultiplier = multiplier
+        applyPlaybackVolume(state.value.volume)
+    }
+    private fun applyPlaybackVolume(volume: Float) {
+        val outputVolume = volume * focusVolumeMultiplier
+        if (!state.value.preparing && state.value.error == null) player?.setVolume(outputVolume, outputVolume)
+        nativePlayer?.volume(outputVolume)
     }
     internal val equalizerState: EqualizerState? get() = equalizer.state
 
@@ -479,7 +532,8 @@ class PlaybackService : Service() {
     }
     private fun startPlayer(current: MediaPlayer) {
         val state = mutableState.value
-        current.setVolume(state.volume, state.volume)
+        val outputVolume = state.volume * focusVolumeMultiplier
+        current.setVolume(outputVolume, outputVolume)
         applyRate(current, state.playbackRate)
         current.start()
     }
@@ -543,6 +597,14 @@ class PlaybackService : Service() {
 
     private fun SourceAudio.resolved() = ResolvedAudio(url, quality, bitrate, trackId, backupUrls)
 
+    private fun playbackCacheQualities(song: Song, preferred: String): List<String> =
+        when {
+            song.source == "bili" -> listOf("original")
+            preferences.autoLowerQuality -> PLAYBACK_QUALITIES.drop(PLAYBACK_QUALITIES.indexOf(preferred)
+                .takeIf { it >= 0 } ?: PLAYBACK_QUALITIES.lastIndex)
+            else -> listOf(preferred)
+        }
+
     private suspend fun resolveAudio(song: Song, quality: String): ResolvedAudio {
         var original: Exception? = null
         for (candidate in sourceQualities(song, quality)) {
@@ -554,7 +616,118 @@ class PlaybackService : Service() {
         throw checkNotNull(original)
     }
 
+    private fun nextPlaybackIndex(completed: Boolean): Int? {
+        val rules = DislikeStore(this).get()
+        if (mode == PlayMode.SHUFFLE && preferences.prefetchNextTrack) {
+            reservedShuffleIndex?.let { reserved ->
+                if (queue.getOrNull(reserved)?.let { !rules.matches(it) } == true) return reserved
+            }
+        }
+        return nextAllowedSongIndex(mode, index, queue, completed, rules::matches, kotlin.random.Random::nextInt)
+    }
+
+    private fun pausePrefetch() {
+        prefetchStableSince = null
+        prefetchJob?.takeIf { it.isActive }?.let {
+            prefetchAttempted = false
+            it.cancel()
+        }
+    }
+
+    private fun resetPrefetch() {
+        pausePrefetch()
+        prefetchAttempted = false
+        reservedShuffleIndex = null
+    }
+
+    internal suspend fun stopPrefetchForCacheClear() = withContext(Dispatchers.Main.immediate) {
+        pausePrefetch()
+        prefetchAttempted = true
+        prefetchJob?.join()
+    }
+
+    private fun updatePrefetch() {
+        val current = state.value
+        val limit = preferences.audioCacheBytes
+        if (!preferences.prefetchNextTrack || limit == 0L || index !in queue.indices || queue.size < 2 ||
+            mode == PlayMode.SINGLE || sleepAfterCurrent || !current.playing || current.preparing ||
+            mediaPlayerSeeking || activeSeek != null || nativePlayer?.hasPrefetchBuffer == false) {
+            pausePrefetch()
+            return
+        }
+        if (prefetchAttempted || prefetchJob?.isCompleted == false) return
+        val now = SystemClock.elapsedRealtime()
+        val stableSince = prefetchStableSince ?: now.also { prefetchStableSince = it }
+        if (now - stableSince < PREFETCH_STABILITY_MS) return
+
+        val candidates = when (mode) {
+            PlayMode.SHUFFLE -> {
+                val next = nextPlaybackIndex(completed = true)
+                reservedShuffleIndex = next
+                listOfNotNull(next?.takeIf { it != index }?.let(queue::get))
+            }
+            PlayMode.ORDER -> queue.subList(index + 1, queue.size)
+            PlayMode.LIST_LOOP -> queue.drop(index + 1) + queue.take(index)
+            PlayMode.SINGLE -> emptyList()
+        }
+        val preferred = preferredQuality()
+        val playing = queue[index]
+        prefetchAttempted = true
+        if (candidates.none { it.source != "local" }) return
+        val rules = DislikeStore(this).get()
+        prefetchJob = scope.launch {
+            try {
+                prefetchFirstMissing(candidates, playing, rules::matches, preferred, limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Speculative transfers leave playback's own error handling and retry budget intact.
+            }
+        }
+    }
+
+    private suspend fun prefetchFirstMissing(candidates: List<Song>, playing: Song, blocked: (Song) -> Boolean,
+        preferred: String, limit: Long) = withContext(Dispatchers.IO) {
+        val downloads = Downloads(applicationContext)
+        val cache = AudioStreamCache.get(applicationContext).also { it.updateLimit(limit) }
+        val playingKey = runCatching { AudioStreamCache.key(playing, "") }.getOrNull()
+        var completedDownloads: Map<Pair<String, Long>, List<DownloadTask>>? = null
+        for (song in candidates) {
+            currentCoroutineContext().ensureActive()
+            if (song.source == "local" || blocked(song)) continue
+            val prefix = runCatching { AudioStreamCache.key(song, "") }.getOrNull() ?: continue
+            if (prefix == playingKey) continue
+            val cached = playbackCacheQualities(song, preferred).firstNotNullOfOrNull { quality ->
+                cache.playbackUri(prefix + quality)?.let { ResolvedAudio(it.toString(), quality) }
+            }
+            if (cached != null && cache.cachedUri(prefix + cached.quality) != null) continue
+            val downloaded = completedDownloads ?: downloads.list().filter { it.status == DownloadStatus.COMPLETE }
+                .groupBy { it.song.source to it.song.id }.also { completedDownloads = it }
+            if (downloads.playbackUri(song, preferred, downloaded[song.source to song.id].orEmpty()) != null) continue
+            val resolved = cached ?: resolvePrefetch(song, preferred) ?: return@withContext
+            val key = prefix + resolved.quality
+            val uri = Uri.parse(resolved.url)
+            val headers = if (song.source == "bili") cn.toside.music.nativeapp.online.BilibiliApi.audioHeaders else emptyMap()
+            currentCoroutineContext().ensureActive()
+            if (cached == null) cache.remember(key, uri, resolved.bitrate, song.duration, resolved.trackId)
+            cache.prefetch(uri, key, headers, limit)
+            return@withContext
+        }
+    }
+
+    private suspend fun resolvePrefetch(song: Song, preferred: String): ResolvedAudio? =
+        withTimeoutOrNull(PREFETCH_RESOLVE_TIMEOUT_MS) {
+            sourceMutex.withLock {
+                val resolver = audioResolver()
+                if (song.source == "bili") resolver.resolve(song, "original").resolved()
+                else coroutineScope {
+                    resolver.Playback(song, sourceQualities(song, preferred), this).use { it.next().resolved() }
+                }
+            }
+        }
+
     private fun openCurrent(resumePosition: Int = 0) {
+        resetPrefetch()
         pendingSeek = null
         activeSeek = null
         playbackSourceSearch?.close()
@@ -577,6 +750,7 @@ class PlaybackService : Service() {
             return
         }
         releasePlayback()
+        listeningRecorder.beginRound()
         mutableState.value = PlayerState(song = song, preparing = true, playRequested = true, position = resumePosition,
             duration = song.duration.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), mode = mode,
             playbackRate = settings.playbackRate, volume = settings.volume)
@@ -597,6 +771,9 @@ class PlaybackService : Service() {
         }
     }
     private fun releasePlayback() {
+        pausePrefetch()
+        listeningRecorder.update(null)
+        mediaPlayerSeeking = false
         seekRecovery?.cancel(); seekRecovery = null
         localLevels.close()
         player?.release(); player = null
@@ -609,8 +786,7 @@ class PlaybackService : Service() {
             prepareNativePlayer(song, it, position, null, null, downloaded = true); return
         }
         val cache = withContext(Dispatchers.IO) { AudioStreamCache.get(applicationContext).also { it.updateLimit(preferences.audioCacheBytes) } }
-        val qualities = if (song.source == "bili") listOf("original") else if (preferences.autoLowerQuality) PLAYBACK_QUALITIES.drop(PLAYBACK_QUALITIES.indexOf(preferred).takeIf { it >= 0 } ?: PLAYBACK_QUALITIES.lastIndex)
-            else listOf(preferred)
+        val qualities = playbackCacheQualities(song, preferred)
         val cached = if (skipCache) null else withContext(Dispatchers.IO) {
             qualities.firstNotNullOfOrNull { quality -> cache.playbackUri(AudioStreamCache.key(song, quality))?.let { ResolvedAudio(it.toString(), quality) } }
         }
@@ -768,7 +944,7 @@ class PlaybackService : Service() {
         val startAt = pendingSeek ?: position
         pendingSeek = null
         try {
-            current.prepare(uri, key, startAt, state.value.playbackRate, state.value.volume, playWhenReady)
+            current.prepare(uri, key, startAt, state.value.playbackRate, state.value.volume * focusVolumeMultiplier, playWhenReady)
             if (nativePlayer === current && current.preparing) activeSeek?.let { watchSeek(current, it) }
         }
         catch (e: Exception) {
@@ -788,7 +964,10 @@ class PlaybackService : Service() {
                 if (player !== mp) return@setOnPreparedListener
                 val position = (pendingSeek ?: resumePosition).coerceIn(0, mp.duration.coerceAtLeast(0))
                 pendingSeek = null
-                if (position > 0) mp.seekTo(position)
+                if (position > 0) {
+                    mediaPlayerSeeking = true
+                    mp.seekTo(position)
+                }
                 try {
                     if (playWhenReady) startPlayer(mp)
                     mutableState.value = mutableState.value.copy(preparing = false, playing = playWhenReady, duration = mp.duration, position = position)
@@ -799,6 +978,12 @@ class PlaybackService : Service() {
                         error = message(R.string.playback_settings_error, e.localizedMessage.orEmpty()))
                 }
                 publish()
+            }
+            current.setOnSeekCompleteListener { mp ->
+                if (player === mp) {
+                    mediaPlayerSeeking = false
+                    updateListeningStats()
+                }
             }
             current.setOnCompletionListener { mp -> if (player === mp) onCompleted() }
             current.setOnErrorListener { mp, what, extra ->
@@ -831,6 +1016,7 @@ class PlaybackService : Service() {
         pausePlayback()
     }
     private fun pausePlayback() {
+        pausePrefetch()
         val state = mutableState.value
         if (!state.playRequested && !state.playing) return
         mutableState.value = state.copy(playRequested = false)
@@ -865,6 +1051,7 @@ class PlaybackService : Service() {
         }
     }
     private fun onCompleted() {
+        listeningRecorder.complete(state.value.duration.toLong())
         seekRecovery?.cancel(); seekRecovery = null
         activeSeek = null
         if (sleepAfterCurrent) {
@@ -873,8 +1060,7 @@ class PlaybackService : Service() {
             mutableState.value = mutableState.value.copy(playing = false, playRequested = false, position = mutableState.value.duration)
             saveQueue(); publish(); return
         }
-        val rules = DislikeStore(this).get()
-        val target = nextAllowedSongIndex(mode, index, queue, completed = true, rules::matches) { kotlin.random.Random.nextInt(it) }
+        val target = nextPlaybackIndex(completed = true)
         if (target == null) {
             nativePlayer?.pause()
             mutableState.value = mutableState.value.copy(playing = false, playRequested = false, position = mutableState.value.duration)
@@ -890,8 +1076,7 @@ class PlaybackService : Service() {
         }
     }
     fun next() {
-        val rules = DislikeStore(this).get()
-        val target = nextAllowedSongIndex(mode, index, queue, completed = false, rules::matches) { kotlin.random.Random.nextInt(it) } ?: return
+        val target = nextPlaybackIndex(completed = false) ?: return
         index = target; openCurrent()
     }
     fun previous() {
@@ -902,6 +1087,7 @@ class PlaybackService : Service() {
     fun seekTo(position: Int) {
         val state = mutableState.value
         if (state.song == null || state.duration <= 0) return
+        pausePrefetch()
         try {
             val target = position.coerceIn(0, state.duration)
             localLevels.close()
@@ -915,7 +1101,11 @@ class PlaybackService : Service() {
                     else if (!native.preparing && activeSeek === seek) activeSeek = null
                 }
                 state.preparing -> { pendingSeek = target; activeSeek?.target = target }
-                else -> player?.seekTo(target)
+                else -> player?.let { current ->
+                    current.seekTo(target)
+                    mediaPlayerSeeking = true
+                    updateListeningStats()
+                }
             }
             mutableState.value = mutableState.value.copy(position = target)
             saveQueue(); publish()
@@ -977,21 +1167,26 @@ class PlaybackService : Service() {
         if (!preferences.handleAudioFocus) return true
         val result = if (Build.VERSION.SDK_INT >= 26) {
             val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setOnAudioFocusChangeListener(focusListener).build().also { focusRequest = it }
             audio.requestAudioFocus(request)
         } else {
             @Suppress("DEPRECATION")
             audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
         }
-        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        setFocusVolumeMultiplier(1f)
+        return true
     }
     // notification() always uses MediaStyle with this active MediaSession's token. Media session
     // notifications are exempt from POST_NOTIFICATIONS, including on Android 13 and later:
     // https://developer.android.com/develop/ui/views/notifications/notification-permission#exemptions
     @SuppressLint("NotificationPermission")
     private fun publish() {
+        updateListeningStats()
         val s = mutableState.value
+        if (!s.playing || s.preparing) pausePrefetch()
         if (s.error != lastLoggedError) {
             s.error?.let { DiagnosticLog(this).record("playback", it) }
             lastLoggedError = s.error
@@ -1009,6 +1204,11 @@ class PlaybackService : Service() {
             PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO)
             .setState(playbackState, s.position.toLong(), if (s.playing) s.playbackRate else 0f).build())
         if (foreground) (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification())
+    }
+    private fun updateListeningStats() {
+        val current = state.value
+        listeningRecorder.update(current.song.takeIf { current.playing && !current.preparing &&
+            !mediaPlayerSeeking && preferences.recordHistory })
     }
     private fun bluetoothLine(): String? {
         val song = state.value.song ?: return null
@@ -1034,6 +1234,9 @@ class PlaybackService : Service() {
     }
     override fun onDestroy() {
         savePlaybackPosition()
+        resetPrefetch()
+        StoreHelper.getSP().unregisterOnSharedPreferenceChangeListener(prefetchPreferencesListener)
+        getSharedPreferences("player", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefetchPreferencesListener)
         unregisterReceiver(noisyReceiver)
         unregisterReceiver(downloadedCoverReceiver)
         scope.cancel()
@@ -1047,6 +1250,10 @@ class PlaybackService : Service() {
         super.onDestroy()
     }
     companion object {
+        private const val PREFETCH_STABILITY_MS = 2_000L
+        private const val PREFETCH_RESOLVE_TIMEOUT_MS = 6_000L
+        private val PREFETCH_SETTINGS = setOf(AppPreferences.PREFETCH_NEXT_TRACK, "quality", "player.cacheSize",
+            "player.autoLowerQuality", "player.autoSwitchSource")
         private const val POSITION_SAVE_INTERVAL_MS = 5_000L
         private const val SEEK_RESTART_DELAY_MS = 2_500L
         private const val SEEK_IDLE_TIMEOUT_MS = 12_000L

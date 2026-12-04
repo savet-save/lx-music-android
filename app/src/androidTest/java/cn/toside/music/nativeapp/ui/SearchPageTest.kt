@@ -1,11 +1,13 @@
 package cn.toside.music.nativeapp.ui
 
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.SystemClock
 import android.os.Build
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -14,6 +16,7 @@ import android.widget.EditText
 import android.widget.ListView
 import android.widget.GridView
 import android.widget.ImageView
+import android.widget.Switch
 import android.graphics.drawable.BitmapDrawable
 import android.widget.TextView
 import androidx.activity.BackEventCompat
@@ -24,6 +27,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.toside.music.nativeapp.R
+import cn.toside.music.nativeapp.data.AppPreferences
 import cn.toside.music.nativeapp.data.Song
 import cn.toside.music.nativeapp.data.Playlists
 import cn.toside.music.nativeapp.online.OnlinePlaylist
@@ -88,6 +92,24 @@ class SearchPageTest {
             SystemClock.sleep(50)
         }
         fail("Fixture search did not complete")
+    }
+    @Test
+    fun playerDetailsTakeFocusFromRetainedSearch() = Fixture().use { fixture ->
+        val activity = fixture.activity
+        awaitUi("Playback service did not bind") { activity.settingsPlayer() != null }
+        instrumentation.runOnMainSync {
+            val search = field(activity, "search") as View
+            assertTrue(search.requestFocus())
+            invoke(activity, "showPlayerDetails")
+        }
+        awaitUi("Player details did not take focus from search") {
+            val search = field(activity, "search") as View
+            search.hasFocus() == false && activity.playerFragment()?.view?.hasFocus() == true
+        }
+        instrumentation.runOnMainSync {
+            activity.closePlayerDetails()
+            assertTrue((field(activity, "search") as View).requestFocus())
+        }
     }
     private fun awaitUi(message: String = "Timed out waiting for search layout", check: () -> Boolean) {
         repeat(200) {
@@ -576,6 +598,77 @@ class SearchPageTest {
         }
     }
 
+    @Test fun playlistSkeletonFollowsFirstLoadAndKeepsRowsWhilePaging() {
+        val searchResult = CompletableDeferred<Unit>()
+        val firstPage = CompletableDeferred<List<Song>>()
+        val nextPage = CompletableDeferred<List<Song>>()
+        var playlistRequests = 0
+        val catalog = SearchCatalog(playlistSearch = { source, query, _ ->
+            searchResult.await()
+            listOf(OnlinePlaylist("1", "", "$query · $source", "Author", source))
+        })
+        Fixture(catalog).use { fixture ->
+            val activity = fixture.activity
+            fun skeleton() = field(activity, "resultsSkeleton") as LoadingSkeleton
+            fun list() = field(activity, "list") as ListView
+            fun grid() = field(activity, "playlistSearchGrid") as GridView
+            fun openCard() {
+                val first = grid().firstVisiblePosition
+                grid().performItemClick(grid().getChildAt(0), first, grid().adapter.getItemId(first))
+            }
+            instrumentation.runOnMainSync {
+                val layout = AdaptiveLayout(390, 782)
+                set(activity, "uiLayout", layout)
+                val density = activity.resources.displayMetrics.density
+                activity.window.setLayout((layout.widthDp * density).toInt(), (layout.heightDp * density).toInt())
+                invoke(activity, "applyThemeInPlace")
+                activity.onlinePlaylistSongs = { _, page ->
+                    when {
+                        page > 1 -> nextPage.await()
+                        ++playlistRequests == 1 -> firstPage.await()
+                        else -> throw IOException("Fixture playlist unavailable")
+                    }
+                }
+                (field(activity, "search") as EditText).setText("热度爆表！华语流行歌曲收录机")
+                root(activity).findViewWithTag<View>("search-tab-playlists").performClick()
+            }
+            awaitUi { skeleton().isShown && skeleton().kind == LoadingSkeleton.Kind.PLAYLIST_SEARCH }
+            searchResult.complete(Unit)
+            awaitUi { grid().isShown && grid().childCount > 0 }
+            val origin = grid()
+            instrumentation.runOnMainSync { openCard() }
+            awaitUi {
+                !origin.isShown && skeleton().isShown && skeleton().kind == LoadingSkeleton.Kind.SONGS && skeleton().height > 0
+            }
+            instrumentation.runOnMainSync {
+                assertFalse((field(activity, "emptyHint") as View).isShown)
+                assertFalse((field(activity, "status") as View).isShown)
+                assertFalse(list().isShown)
+                snapshot("playlist-skeleton", root(activity))
+            }
+            val titles = listOf("离别开出花（弹唱版）", "我想念", "小美满", "句号", "孤城狼子", "指纹")
+            firstPage.complete(List(100) { index ->
+                song("kw", titles[index % titles.size]).copy(id = index.toLong(), artist = "小蜗音乐")
+            })
+            awaitUi { list().isShown && list().childCount > 0 && !skeleton().isShown }
+            instrumentation.runOnMainSync {
+                snapshot("playlist-loaded", root(activity))
+                assertTrue((field(activity, "loadMore") as View).performClick())
+                assertTrue(list().isShown)
+                assertEquals(100, list().count)
+                assertFalse(skeleton().isShown)
+            }
+            nextPage.complete(listOf(song("kw", "加载更多").copy(id = 100)))
+            awaitUi { list().count == 101 }
+            instrumentation.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            awaitUi { grid().isShown && grid().childCount > 0 }
+            instrumentation.runOnMainSync { openCard() }
+            awaitUi {
+                !skeleton().isShown && (field(activity, "status") as TextView).text.contains("Fixture playlist unavailable")
+            }
+        }
+    }
+
     @Test fun reopeningPlaylistFromBrowserReturnsToThatBrowserThenSearch() = Fixture().use { fixture ->
         val activity = fixture.activity
         val query = "same playlist from search and browse"
@@ -659,6 +752,121 @@ class SearchPageTest {
         awaitUi { nav.currentDestination?.id == R.id.music_page && activity.musicPageContent().isShown }
     }
 
+    @Test fun predictiveBackSwitchAppliesToTheNextGestureWithoutRecreating() {
+        val preferences = instrumentation.targetContext.getSharedPreferences("app-settings", 0)
+        val key = AppPreferences.PREDICTIVE_BACK
+        val previous = preferences.all[key] as? Boolean
+        preferences.edit().remove(key).commit()
+        try {
+            Fixture().use { fixture ->
+                val activity = fixture.activity
+                val host = activity.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
+                val manager = host.childFragmentManager
+                val dispatcher = activity.onBackPressedDispatcher
+                val start = BackEventCompat(0f, 400f, 0f, BackEventCompat.EDGE_LEFT)
+                val progress = BackEventCompat(100f, 400f, .4f, BackEventCompat.EDGE_LEFT)
+                instrumentation.runOnMainSync { activity.openSettings() }
+                awaitUi { activity.settingsFragment()?.isResumed == true }
+                val settings = activity.settingsFragment()!!
+                instrumentation.runOnMainSync {
+                    val toggle = settings.requireView().findViewWithTag<Switch>("settings-$key")
+                    assertTrue(toggle.isChecked)
+                    toggle.isChecked = false
+                    dispatcher.dispatchOnBackStarted(start)
+                    dispatcher.dispatchOnBackProgressed(progress)
+                }
+                instrumentation.waitForIdleSync()
+                instrumentation.runOnMainSync {
+                    assertSame(settings, manager.primaryNavigationFragment)
+                    assertFalse(manager.fragments.any { it is MusicPageFragment && it.view != null })
+                    dispatcher.dispatchOnBackCancelled()
+                    dispatcher.onBackPressed()
+                }
+                awaitUi { activity.navigationController().currentDestination?.id == R.id.music_page && activity.musicPageContent().isShown }
+                instrumentation.runOnMainSync { activity.openSettings() }
+                awaitUi { activity.settingsFragment()?.isResumed == true }
+                instrumentation.runOnMainSync {
+                    val toggle = activity.settingsFragment()!!.requireView().findViewWithTag<Switch>("settings-$key")
+                    assertFalse(toggle.isChecked)
+                    toggle.isChecked = true
+                    dispatcher.dispatchOnBackStarted(start)
+                }
+                awaitUi { manager.fragments.any { it is MusicPageFragment && it.view != null } }
+                instrumentation.runOnMainSync {
+                    dispatcher.dispatchOnBackProgressed(progress)
+                    dispatcher.dispatchOnBackCancelled()
+                }
+                awaitUi { activity.settingsFragment()?.isResumed == true }
+            }
+        } finally {
+            preferences.edit().apply { if (previous == null) remove(key) else putBoolean(key, previous) }.commit()
+        }
+    }
+
+    @Test fun searchGridAnimationExpandsFromTheTapAndReturnsAlongTheSamePath() = Fixture().use { fixture ->
+        val activity = fixture.activity
+        instrumentation.runOnMainSync {
+            activity.onlinePlaylistSongs = { _, _ -> listOf(song("kw", "Playlist track")) }
+            (field(activity, "search") as EditText).setText("tap origin")
+            root(activity).findViewWithTag<View>("search-tab-playlists").performClick()
+        }
+        val grid = field(activity, "playlistSearchGrid") as PlaylistGrid
+        awaitUi { grid.isShown && grid.childCount > 0 }
+        instrumentation.runOnMainSync {
+            val card = grid.getChildAt(0)
+            val cardLocation = IntArray(2).also(card::getLocationOnScreen)
+            val gridLocation = IntArray(2).also(grid::getLocationOnScreen)
+            val x = cardLocation[0] + .25f * card.width
+            val y = cardLocation[1] + .35f * card.height
+            val downTime = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                event.offsetLocation(-gridLocation[0].toFloat(), -gridLocation[1].toFloat())
+                try { grid.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+        }
+        awaitUi { activity.navigationController().currentDestination?.id == R.id.playlist_songs }
+        instrumentation.runOnMainSync {
+            val anchor = requireNotNull(GridAnchor.from(activity.navigationController().currentBackStackEntry?.arguments))
+            assertEquals(.25f, anchor.touchX, .06f)
+            assertEquals(.35f, anchor.touchY, .06f)
+            val viewport = requireNotNull(activity.gridMotionViewport())
+            val entering = View(activity)
+            val leaving = View(activity)
+            val enter = anchor.animator(entering, viewport, null, true) as ValueAnimator
+            val exit = anchor.animator(leaving, viewport, PlaylistGrid(activity), false) as ValueAnimator
+            enter.setCurrentFraction(.25f)
+            exit.setCurrentFraction(.75f)
+            assertTrue(entering.scaleX < 1f)
+            assertEquals(entering.scaleX, leaving.scaleX, .001f)
+            assertEquals(entering.scaleY, leaving.scaleY, .001f)
+            assertEquals(entering.alpha, leaving.alpha, .001f)
+            assertEquals(entering.clipBounds, leaving.clipBounds)
+            assertEquals(entering.pivotX, leaving.pivotX, .001f)
+            assertEquals(entering.pivotY, leaving.pivotY, .001f)
+        }
+        awaitUi { (field(activity, "list") as ListView).count == 1 }
+        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        val restored = try {
+            instrumentation.runOnMainSync { activity.recreate() }
+            instrumentation.waitForMonitorWithTimeout(monitor, 6000) as MainActivity
+        } finally { instrumentation.removeMonitor(monitor) }
+        fixture.activity = restored
+        val host = restored.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
+        val manager = host.childFragmentManager
+        awaitUi { manager.primaryNavigationFragment is PlaylistSongsFragment && restored.musicPageContent().isShown }
+        instrumentation.runOnMainSync {
+            restored.onBackPressedDispatcher.dispatchOnBackStarted(BackEventCompat(0f, 400f, 0f, BackEventCompat.EDGE_LEFT))
+        }
+        awaitUi {
+            manager.fragments.filterIsInstance<MusicPageFragment>().any {
+                it !is PlaylistSongsFragment && (it.view?.findViewWithTag<GridView>("search-playlist-grid")?.count ?: 0) > 0
+            }
+        }
+        instrumentation.runOnMainSync { restored.onBackPressedDispatcher.dispatchOnBackCancelled() }
+        awaitUi { manager.primaryNavigationFragment is PlaylistSongsFragment && restored.musicPageContent().isShown }
+    }
+
     @Test fun cancellingPlaylistBackKeepsContentAndCommittedBackRestoresSearch() {
         val context = instrumentation.targetContext
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName,
@@ -685,6 +893,7 @@ class SearchPageTest {
             val host = activity.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
             val manager = host.childFragmentManager
             val details = manager.primaryNavigationFragment as MusicPageFragment
+            assertEquals(R.id.music_page, GridAnchor.from(details.arguments)?.source)
             val content = activity.musicPageContent()
             val list = field(activity, "list") as ListView
             val detailAdapter = list.adapter

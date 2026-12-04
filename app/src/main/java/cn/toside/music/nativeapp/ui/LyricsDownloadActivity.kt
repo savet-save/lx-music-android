@@ -1,6 +1,5 @@
 package cn.toside.music.nativeapp.ui
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -16,7 +15,7 @@ import java.io.File
 import java.util.UUID
 
 /** A destination selected by the system works for local songs without broad filesystem permissions. */
-class LyricsDownloadActivity : Activity() {
+class LyricsDownloadActivity : PageActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var draft: File
     private lateinit var status: TextView

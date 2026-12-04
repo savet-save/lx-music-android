@@ -3,6 +3,10 @@
     <string name="update_download">下载原生版更新</string>
     <string name="update_install">校验并安装更新</string>
     <string name="update_cancel">取消并清除更新下载</string>
+    <string name="update_cache_usage">更新安装包缓存：%1$s</string>
+    <string name="update_cache_clear">清理更新安装包缓存</string>
+    <string name="update_cache_clear_confirm">清理将取消正在进行或等待中的更新下载，并删除已下载的安装包和续传文件。之后需要重新下载更新。</string>
+    <string name="update_cache_clear_failed">无法删除部分更新缓存文件</string>
     <string name="update_ignore">忽略此版本</string>
     <string name="update_no_apk">发布中没有原生安装包</string>
     <string name="update_download_title">LX Music 原生版 %1$s</string>
@@ -21,6 +25,16 @@
     <string name="update_ready">更新已下载，安装前将校验文件和应用签名</string>
     <string name="update_download_error">更新下载失败（原因 %1$d）</string>
     <string name="update_progress">正在下载更新：%1$s / %2$s</string>
+    <string name="update_progress_unknown">正在下载更新：已下载 %1$s</string>
     <string name="update_waiting">更新下载正在等待网络或系统调度</string>
+    <string name="update_waiting_unmetered">更新将在连接到 WLAN 等非计费网络后下载</string>
+    <string name="update_schedule_failed">无法启动更新下载，请重试</string>
+    <string name="update_metered_title">使用计费网络下载更新？</string>
+    <string name="update_metered_size">当前网络可能产生流量费用，更新安装包约为 %1$s。</string>
+    <string name="update_metered_unknown">当前网络可能产生流量费用，暂时无法获取更新安装包的大小。</string>
+    <string name="update_wait_unmetered">等待 WLAN</string>
+    <string name="update_continue_download">继续下载</string>
+    <string name="update_resume">继续下载更新</string>
+    <string name="update_saved_partial">下载中断，已保留 %1$s，重试时会尝试续传。</string>
     <string name="update_auto_check">启动时自动检查原生版更新</string>
 </resources>

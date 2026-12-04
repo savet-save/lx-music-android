@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_prefetch_next_track">预缓存下一首</string>
+    <string name="settings_prefetch_next_track_description">当前歌曲缓冲稳定后，会提前缓存一首完整歌曲。开启后会增加流量消耗。</string>
+</resources>

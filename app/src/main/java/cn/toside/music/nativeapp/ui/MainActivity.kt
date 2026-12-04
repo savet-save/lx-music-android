@@ -94,6 +94,7 @@ import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
 import cn.toside.music.nativeapp.utils.ToastUtils
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.fragment.app.FragmentActivity
 import android.app.Dialog
@@ -105,6 +106,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -153,6 +155,8 @@ class MainActivity : FragmentActivity() {
     internal var chartsRepository: ChartsRepository = NativeChartsRepository()
     internal var onlinePlaylistSongs: suspend (OnlinePlaylist, Int) -> List<Song> = { playlist, page -> OnlinePlaylists(applicationContext).songs(playlist, page) }
     private lateinit var musicContent: View
+    private var parkedMusicPage: MusicPageBinding? = null
+    private var playlistContentActive = false
     private var pageSidebar: View? = null
     private var settingsAppearancePosted = false
     private var settingsRecreateRequested = false
@@ -172,8 +176,48 @@ class MainActivity : FragmentActivity() {
     private val playlistActionsPopup = PlatformPopup("playlist-actions", outlined = true)
     private val songActionsPopup = PlatformPopup("song-actions", outlined = true)
     private val choicesPopup = PlatformPopup("app-choice")
-    private val playlistDrawerBack = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() { playlistDrawer?.close() }
+    private val pageBack = object : OnBackPressedCallback(false) {
+        private var preview: HomeDrawerLayout? = null
+
+        override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            if (!preferences.predictiveBack || !android.animation.ValueAnimator.areAnimatorsEnabled()) return
+            preview = drawerForBack()
+            preview?.previewBack(backEvent.progress)
+        }
+
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+            preview?.previewBack(backEvent.progress)
+        }
+
+        override fun handleOnBackCancelled() {
+            preview?.cancelBackPreview()
+            preview = null
+        }
+
+        override fun handleOnBackPressed() {
+            preview = null
+            drawerForBack()?.let { it.close(); return }
+            if (supportFragmentManager.isStateSaved) return
+            if (supportFragmentManager.backStackEntryCount > 0) supportFragmentManager.popBackStackImmediate()
+            else navigation?.popBackStack()
+        }
+    }
+
+    private fun drawerForBack() = navigationDrawer?.takeIf { it.canHandleBack }
+        ?: chartsFragment()?.drawerForBack()
+        ?: playlistDrawer?.takeIf { it.canHandleBack }
+
+    internal fun updatePageBackHandling() {
+        val intercept = drawerForBack() != null || !preferences.predictiveBack &&
+            (supportFragmentManager.backStackEntryCount > 0 || navigation?.previousBackStackEntry != null)
+        if (intercept && !pageBack.isEnabled) prioritizePageBack()
+        pageBack.isEnabled = intercept
+    }
+
+    private fun prioritizePageBack() {
+        // Older AndroidX dispatchers re-register Fragment callbacks when their lifecycle starts.
+        pageBack.remove()
+        onBackPressedDispatcher.addCallback(pageBack)
     }
     private var restoreNavigation = false
     private var tableHeader: FrameLayout? = null
@@ -240,8 +284,9 @@ class MainActivity : FragmentActivity() {
     private var searchedText = ""
     private var changingSeek = false
     private lateinit var list: ListView
-    private lateinit var playlistSearchGrid: GridView
-    private lateinit var resultsEmpty: View
+    private lateinit var playlistSearchGrid: PlaylistGrid
+    private lateinit var resultsEmpty: LoadingContent
+    private lateinit var resultsSkeleton: LoadingSkeleton
     private var playlistSearchAdapter: PlaylistCoversAdapter? = null
     private lateinit var status: TextView
     private lateinit var title: TextView
@@ -360,8 +405,12 @@ class MainActivity : FragmentActivity() {
         incomingHandled = savedInstanceState?.getBoolean("incoming-handled", false) ?: false
         waitingForAudioSettings = savedInstanceState?.getBoolean("waitingForAudioSettings", false) ?: false
         buildUi()
+        prepareRestoredPlaylistContent()
         initializeNavigation()
-        supportFragmentManager.addOnBackStackChangedListener(::updateOverlayAccessibility)
+        supportFragmentManager.addOnBackStackChangedListener {
+            updateOverlayAccessibility()
+            updatePageBackHandling()
+        }
         if (preferences.bool("common.isAgreePact")) {
             if (!restorePage(savedInstanceState)) openStartupPage()
             homePageMemoryReady = true
@@ -422,10 +471,15 @@ class MainActivity : FragmentActivity() {
     }
     override fun onPostResume() {
         super.onPostResume()
+        prioritizePageBack()
+        updatePageBackHandling()
         pendingSettingsState?.let { saved -> pendingSettingsState = null; openSettings(state = saved) }
         if (pendingPlayerOpen) { pendingPlayerOpen = false; showPlayerDetails() }
     }
-    override fun onDestroy() { pactDialog?.dismiss(); downloadQualityDialog?.dismiss(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        pageBack.remove()
+        pactDialog?.dismiss(); downloadQualityDialog?.dismiss(); scope.cancel(); super.onDestroy()
+    }
     override fun onSaveInstanceState(outState: Bundle) {
         val page = pageSnapshot()
         retainedPageState.page = page
@@ -702,7 +756,7 @@ class MainActivity : FragmentActivity() {
         navigationDrawer = null
         playlistDrawer?.close(false)
         navigationItems.clear()
-        searchTabLabels.clear(); searchTabIndicators.clear(); tableHeader = null
+        parkedMusicPage?.searchAdapter?.close(); parkedMusicPage = null
         val primary = palette.primary
         val foreground = palette.foreground
         val root = HomeNavigationLayout(this).apply {
@@ -714,7 +768,7 @@ class MainActivity : FragmentActivity() {
                 val location = IntArray(2); getLocationOnScreen(location)
                 val inSearch = ::search.isInitialized && search.visibility == View.VISIBLE &&
                     search.getGlobalVisibleRect(searchBounds) && y + location[1] >= searchBounds.top && y + location[1] <= searchBounds.bottom
-                navigation?.currentDestination?.id !in setOf(R.id.settings_page, R.id.playlist_browser, R.id.downloads_page) &&
+                navigation?.currentDestination?.id !in setOf(R.id.settings_page, R.id.listening_stats_page, R.id.playlist_browser, R.id.downloads_page) &&
                     navigationDrawer?.isOpen != true && playlistDrawer?.isOpen != true && chartsFragment()?.isBoardDrawerOpen != true &&
                     preferences.bool("common.homePageScroll", true) && (!::miniBar.isInitialized || y < miniBar.top) && !inSearch
             }
@@ -729,15 +783,83 @@ class MainActivity : FragmentActivity() {
             }
         }
         val workspace = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        musicContent = main
+        buildMusicContent()
         pageSidebar = if (uiLayout.expanded) buildSidebar() else null
         if (uiLayout.expanded && !preferences.menuOnRight) workspace.addView(pageSidebar, LinearLayout.LayoutParams(dp(uiLayout.sidebarWidth), -1))
         workspace.addView(navContainer, LinearLayout.LayoutParams(0, -1, 1f))
         if (uiLayout.expanded && preferences.menuOnRight) workspace.addView(pageSidebar, LinearLayout.LayoutParams(dp(uiLayout.sidebarWidth), -1))
-        val homeContent = if (uiLayout.expanded) workspace else HomeDrawerLayout(this, workspace, buildPhoneNavigation(), preferences.menuOnRight)
-            .also { navigationDrawer = it }
+        val homeContent = if (uiLayout.expanded) workspace else HomeDrawerLayout(
+            this, workspace, buildPhoneNavigation(), preferences.menuOnRight,
+            onOpenChanged = { updatePageBackHandling() }
+        ).also { navigationDrawer = it }
         root.addView(homeContent, LinearLayout.LayoutParams(-1, 0, 1f))
+        val playerBar = LinearLayout(this).apply {
+            tag = "mini-player"; gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(if (uiLayout.expanded) 20 else 10), dp(8), dp(8), dp(4))
+            setBackgroundColor(lx.panel)
+        }
+        miniBar = playerBar
+        val cover = FrameLayout(this).apply {
+            background = lx.shape(palette.placeholder); clipToOutline = true
+            contentDescription = getString(R.string.ui_f518674b61f6); setOnClickListener { showPlayerDetails() }
+        }
+        cover.addView(TextView(this).apply { text = "LX"; textSize = 17f; gravity = Gravity.CENTER; setTextColor(primary) }, FrameLayout.LayoutParams(-1, -1))
+        miniCoverImage = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
+        cover.addView(miniCoverImage, FrameLayout.LayoutParams(-1, -1))
+        playerBar.addView(cover, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), 0, 0, 0) }
+        title = lx.label(getString(R.string.ui_2389f5b06bce)).apply { setTypeface(null, Typeface.BOLD) }
+        info.addView(title)
+        lyric = TextView(this).apply { text = ""; textSize = 11f; setTextColor(primary); maxLines = 1 }
+        info.addView(lyric)
+        time = TextView(this).apply { text = "00:00 / 00:00"; textSize = 11f; setTextColor(palette.muted) }
+        info.addView(time)
+        info.setOnClickListener { showPlayerDetails() }
+        playerBar.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+        if (uiLayout.expanded) playerBar.addView(lx.icon(59668, getString(R.string.ui_8c747908bf69), 24f) { service?.previous() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        toggle = TextView(this).apply {
+            text = 59653.toChar().toString(); typeface = iconFont; textSize = 24f; gravity = Gravity.CENTER; setTextColor(foreground); contentDescription = getString(R.string.ui_c3396195e91c)
+            background = lx.touch(lx.selected, 24); setTextColor(primary); isFocusable = true
+            setOnClickListener {
+            togglePlayback()
+        } }
+        playerBar.addView(toggle, LinearLayout.LayoutParams(dp(48), dp(48)))
+        playerBar.addView(lx.icon(59654, getString(R.string.ui_486e42475adb), 24f) { service?.next() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        playerBar.addView(lx.icon(59651, getString(R.string.ui_f01b6815d826)) { showPlaybackQueue() }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        root.addView(playerBar)
+        seek = SeekBar(this).apply {
+            progressTintList = ColorStateList.valueOf(primary); thumbTintList = ColorStateList.valueOf(primary)
+            contentDescription = getString(R.string.ui_fc16e2a0fca6)
+        }
+        root.addView(seek, LinearLayout.LayoutParams(-1, dp(18)))
+        palette.background(root); palette.textStyle(root)
+        val screen = FrameLayout(this).apply {
+            tag = if (uiLayout.expanded) "home-expanded" else "home-compact"
+            setBackgroundColor(palette.surface)
+            addView(root, FrameLayout.LayoutParams(-1, -1))
+            addView(playerContainer, FrameLayout.LayoutParams(-1, -1))
+        }
+        installHomeContent(screen)
+        activeMusicFragment()?.refreshContent()
+        updateNavigationSelection()
+        updateSearchChrome()
+        ScreenInsets.install(window, screen)
+        ScreenInsets.styleSystemBars(window, palette.theme.dark)
+        if (restoreNavigation) { root.post { navigationDrawer?.open(false) }; restoreNavigation = false }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && !changingSeek) service?.seekTo(progress)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) { changingSeek = true }
+            override fun onStopTrackingTouch(bar: SeekBar?) { changingSeek = false; service?.seekTo(bar?.progress ?: 0) }
+        })
+    }
+    private fun buildMusicContent() {
+        searchTabLabels.clear(); searchTabIndicators.clear(); tableHeader = null
+        val primary = palette.primary
+        val foreground = palette.foreground
+        val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        musicContent = main
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(56)
             setPadding(dp(if (uiLayout.expanded) 20 else 4), dp(4), dp(8), dp(4))
@@ -768,7 +890,7 @@ class MainActivity : FragmentActivity() {
         playlistDrawer = HomeDrawerLayout(this, body, picker, onRight = false, widthFraction = .82f,
             tagPrefix = "playlist-drawer", closeDescription = R.string.playlist_close_picker,
             onOpenChanged = { open ->
-                playlistDrawerBack.isEnabled = open
+                updatePageBackHandling()
                 if (!open) { playlistActionsPopup.dismiss(); playlistPickerJob?.cancel() }
             }).also { main.addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
         val listHeader = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(if (uiLayout.expanded) 12 else 0), dp(2), dp(4), dp(2)) }
@@ -850,13 +972,13 @@ class MainActivity : FragmentActivity() {
         list = ListView(this).apply { divider = null; isVerticalScrollBarEnabled = false }
         list.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             val target = view as ListView
-            if (target.isShown && target.childCount > 0 && target.firstVisiblePosition == pendingScroll?.first) pendingScroll = null
+            if (target === list && target.isShown && target.childCount > 0 && target.firstVisiblePosition == pendingScroll?.first) pendingScroll = null
         }
         val listContainer = FrameLayout(this)
         listContainer.addView(list, FrameLayout.LayoutParams(-1, -1))
-        playlistSearchGrid = object : GridView(this) {
+        playlistSearchGrid = object : PlaylistGrid(this) {
             private fun fitColumns(width: Int) {
-                val columns = (width / resources.displayMetrics.density / 110).toInt().coerceIn(3, 8)
+                val columns = PlaylistGridLayout.SEARCH.columns(width / resources.displayMetrics.density)
                 if (numColumns == columns) return
                 val restore = if (childCount > 0) onSaveInstanceState() else null
                 numColumns = columns
@@ -873,12 +995,19 @@ class MainActivity : FragmentActivity() {
             }
         }.apply {
             tag = "search-playlist-grid"; numColumns = 3; stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(14); verticalSpacing = dp(18); setPadding(dp(12), dp(12), dp(12), dp(24))
+            horizontalSpacing = dp(PlaylistGridLayout.COLUMN_GAP); verticalSpacing = dp(PlaylistGridLayout.ROW_GAP)
+            val pad = dp(PlaylistGridLayout.PADDING)
+            setPadding(pad, pad, pad, dp(24))
             clipToPadding = false; isVerticalScrollBarEnabled = false; visibility = View.GONE
-            setOnItemClickListener { _, _, position, _ -> playlistSearchResults.getOrNull(position)?.let { loadOnlinePlaylist(it) } }
+            setOnItemClickListener { _, card, position, _ ->
+                playlistSearchResults.getOrNull(position)?.let { playlist ->
+                    loadOnlinePlaylist(playlist, anchor = gridAnchor(this, card, R.id.music_page))
+                }
+            }
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 val restore = pendingScroll
-                if (isShown && childCount > 0 && restore != null && restore.first in firstVisiblePosition until firstVisiblePosition + numColumns) pendingScroll = null
+                if (this === playlistSearchGrid && isShown && childCount > 0 &&
+                    restore != null && restore.first in firstVisiblePosition until firstVisiblePosition + numColumns) pendingScroll = null
             }
         }
         listContainer.addView(playlistSearchGrid, FrameLayout.LayoutParams(-1, -1))
@@ -893,8 +1022,11 @@ class MainActivity : FragmentActivity() {
             }
             addView(emptyHint, LinearLayout.LayoutParams(-1, -2))
         }
-        resultsEmpty = empty
-        listContainer.addView(empty, FrameLayout.LayoutParams(-1, -1)); list.emptyView = empty
+        resultsSkeleton = LoadingSkeleton(this, palette, LoadingSkeleton.Kind.SONGS,
+            wide = uiLayout.expanded, showDuration = preferences.showDuration,
+            showAlbum = uiLayout.albumColumn && preferences.showAlbum, showSource = preferences.showSource)
+        resultsEmpty = LoadingContent(this, empty, resultsSkeleton, getString(R.string.ui_21bd738e0d71))
+        listContainer.addView(resultsEmpty, FrameLayout.LayoutParams(-1, -1)); list.emptyView = resultsEmpty
         body.addView(listContainer, LinearLayout.LayoutParams(-1, 0, 1f))
         loadMore = TextView(this).apply {
             text = getString(R.string.ui_af90a08fec8e); textSize = 13f; gravity = Gravity.CENTER; setTextColor(primary); visibility = View.GONE
@@ -905,66 +1037,14 @@ class MainActivity : FragmentActivity() {
             }
         }
         body.addView(loadMore, LinearLayout.LayoutParams(-1, dp(48)))
-        val playerBar = LinearLayout(this).apply {
-            tag = "mini-player"; gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(if (uiLayout.expanded) 20 else 10), dp(8), dp(8), dp(4))
-            setBackgroundColor(lx.panel)
-        }
-        miniBar = playerBar
-        val cover = FrameLayout(this).apply {
-            background = lx.shape(palette.placeholder); clipToOutline = true
-            contentDescription = getString(R.string.ui_f518674b61f6); setOnClickListener { showPlayerDetails() }
-        }
-        cover.addView(TextView(this).apply { text = "LX"; textSize = 17f; gravity = Gravity.CENTER; setTextColor(primary) }, FrameLayout.LayoutParams(-1, -1))
-        miniCoverImage = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
-        cover.addView(miniCoverImage, FrameLayout.LayoutParams(-1, -1))
-        playerBar.addView(cover, LinearLayout.LayoutParams(dp(48), dp(48)))
-        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), 0, 0, 0) }
-        title = lx.label(getString(R.string.ui_2389f5b06bce)).apply { setTypeface(null, Typeface.BOLD) }
-        info.addView(title)
-        lyric = TextView(this).apply { text = ""; textSize = 11f; setTextColor(primary); maxLines = 1 }
-        info.addView(lyric)
-        time = TextView(this).apply { text = "00:00 / 00:00"; textSize = 11f; setTextColor(palette.muted) }
-        info.addView(time)
-        info.setOnClickListener { showPlayerDetails() }
-        playerBar.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
-        if (uiLayout.expanded) playerBar.addView(lx.icon(59668, getString(R.string.ui_8c747908bf69), 24f) { service?.previous() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        toggle = TextView(this).apply {
-            text = 59653.toChar().toString(); typeface = iconFont; textSize = 24f; gravity = Gravity.CENTER; setTextColor(foreground); contentDescription = getString(R.string.ui_c3396195e91c)
-            background = lx.touch(lx.selected, 24); setTextColor(primary); isFocusable = true
-            setOnClickListener {
-            togglePlayback()
-        } }
-        playerBar.addView(toggle, LinearLayout.LayoutParams(dp(48), dp(48)))
-        playerBar.addView(lx.icon(59654, getString(R.string.ui_486e42475adb), 24f) { service?.next() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        playerBar.addView(lx.icon(59651, getString(R.string.ui_f01b6815d826)) { showPlaybackQueue() }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        root.addView(playerBar)
-        seek = SeekBar(this).apply {
-            progressTintList = ColorStateList.valueOf(primary); thumbTintList = ColorStateList.valueOf(primary)
-            contentDescription = getString(R.string.ui_fc16e2a0fca6)
-        }
-        root.addView(seek, LinearLayout.LayoutParams(-1, dp(18)))
-        palette.background(root); palette.textStyle(root)
-        val screen = FrameLayout(this).apply {
-            tag = if (uiLayout.expanded) "home-expanded" else "home-compact"
-            setBackgroundColor(palette.surface)
-            addView(root, FrameLayout.LayoutParams(-1, -1))
-            addView(playerContainer, FrameLayout.LayoutParams(-1, -1))
-        }
-        installHomeContent(screen)
-        activeMusicFragment()?.refreshContent()
-        updateNavigationSelection()
-        updateSearchChrome()
-        ScreenInsets.install(window, screen)
-        ScreenInsets.styleSystemBars(window, palette.theme.dark)
-        if (restoreNavigation) { root.post { navigationDrawer?.open(false) }; restoreNavigation = false }
-        search.addTextChangedListener(object : TextWatcher {
+        val pageSearch = search
+        pageSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if (restoringSearchText) return
+                if (search !== pageSearch || restoringSearchText) return
                 if (!onlineMode) filterSongs() else if (isCatalogPage) {
                     if (s.isNullOrBlank()) resetCatalogResults()
-                    else if (catalogLoading) { loadJob?.cancel(); searchGeneration++; catalogLoading = false; setCatalogStatus("") }
+                    else if (catalogLoading) { cancelMusicLoad(); searchGeneration++; catalogLoading = false; setCatalogStatus("") }
                     updateSearchChrome(); updateSuggestions(s?.toString().orEmpty())
                 }
             }
@@ -984,14 +1064,100 @@ class MainActivity : FragmentActivity() {
             showSongActions(row, song)
             true
         }
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser && !changingSeek) service?.seekTo(progress)
-            }
-            override fun onStartTrackingTouch(bar: SeekBar?) { changingSeek = true }
-            override fun onStopTrackingTouch(bar: SeekBar?) { changingSeek = false; service?.seekTo(bar?.progress ?: 0) }
-        })
+        palette.textStyle(main)
     }
+
+    // Keep the source hierarchy available to FragmentManager while the detail page is on screen.
+    private inner class MusicPageBinding {
+        val musicContent = this@MainActivity.musicContent
+        val pageTitle = this@MainActivity.pageTitle
+        val searchTabs = this@MainActivity.searchTabs
+        val headerListActions = this@MainActivity.headerListActions
+        val headerSyncButton = this@MainActivity.headerSyncButton
+        val playlistPicker = this@MainActivity.playlistPicker
+        val playlistDrawer = this@MainActivity.playlistDrawer
+        val listHeaderView = this@MainActivity.listHeaderView
+        val heading = this@MainActivity.heading
+        val listActionButton = this@MainActivity.listActionButton
+        val search = this@MainActivity.search
+        val searchSourceButton = this@MainActivity.searchSourceButton
+        val searchClearButton = this@MainActivity.searchClearButton
+        val searchRow = this@MainActivity.searchRow
+        val status = this@MainActivity.status
+        val tableHeader = this@MainActivity.tableHeader
+        val list = this@MainActivity.list
+        val playlistSearchGrid = this@MainActivity.playlistSearchGrid
+        val emptyIcon = this@MainActivity.emptyIcon
+        val emptyHint = this@MainActivity.emptyHint
+        val resultsEmpty = this@MainActivity.resultsEmpty
+        val resultsSkeleton = this@MainActivity.resultsSkeleton
+        val loadMore = this@MainActivity.loadMore
+        val searchAdapter = playlistSearchAdapter
+        val labels = searchTabLabels.toMap()
+        val indicators = searchTabIndicators.toMap()
+
+        fun activate() {
+            this@MainActivity.musicContent = musicContent
+            this@MainActivity.pageTitle = pageTitle
+            this@MainActivity.searchTabs = searchTabs
+            this@MainActivity.headerListActions = headerListActions
+            this@MainActivity.headerSyncButton = headerSyncButton
+            this@MainActivity.playlistPicker = playlistPicker
+            this@MainActivity.playlistDrawer = playlistDrawer
+            this@MainActivity.listHeaderView = listHeaderView
+            this@MainActivity.heading = heading
+            this@MainActivity.listActionButton = listActionButton
+            this@MainActivity.search = search
+            this@MainActivity.searchSourceButton = searchSourceButton
+            this@MainActivity.searchClearButton = searchClearButton
+            this@MainActivity.searchRow = searchRow
+            this@MainActivity.status = status
+            this@MainActivity.tableHeader = tableHeader
+            this@MainActivity.list = list
+            this@MainActivity.playlistSearchGrid = playlistSearchGrid
+            this@MainActivity.emptyIcon = emptyIcon
+            this@MainActivity.emptyHint = emptyHint
+            this@MainActivity.resultsEmpty = resultsEmpty
+            this@MainActivity.resultsSkeleton = resultsSkeleton
+            this@MainActivity.loadMore = loadMore
+            playlistSearchAdapter = searchAdapter
+            searchTabLabels.clear(); searchTabLabels.putAll(labels)
+            searchTabIndicators.clear(); searchTabIndicators.putAll(indicators)
+        }
+    }
+
+    private fun preparePlaylistContent() {
+        if (playlistContentActive) return
+        parkedMusicPage = MusicPageBinding()
+        playlistSearchAdapter = null
+        pendingScroll = null
+        pendingPlaylistGridState = null
+        playlistContentActive = true
+        buildMusicContent()
+    }
+
+    private fun prepareRestoredPlaylistContent() {
+        val home = retainedPageState.beforePlaylist ?: return
+        val current = retainedPageState.page ?: return
+        retainedPageState.page = home
+        try {
+            restorePage(null, restartLoads = false)
+            preparePlaylistContent()
+        } finally {
+            retainedPageState.page = current
+        }
+    }
+
+    private fun restoreMusicContent() {
+        if (!playlistContentActive) return
+        playlistSearchAdapter?.close()
+        playlistSearchAdapter = null
+        val previous = parkedMusicPage
+        parkedMusicPage = null
+        playlistContentActive = false
+        if (previous != null) previous.activate() else buildMusicContent()
+    }
+
     private fun buildSearchTabs() = LinearLayout(this).apply {
         tag = "search-tabs"
         listOf(false to R.string.search_songs, true to R.string.layout_songlists).forEach { (playlists, label) ->
@@ -1060,14 +1226,47 @@ class MainActivity : FragmentActivity() {
         emptyIcon.visibility = if (catalog) View.GONE else View.VISIBLE
         emptyHint.text = getString(when {
             !catalog -> R.string.layout_empty_hint
-            catalogLoading -> R.string.ui_c37059a3d9df
             search.text.isBlank() -> R.string.search_empty
             else -> R.string.search_no_results
         })
         emptyHint.textSize = if (catalog) 20f else 13f
         emptyHint.setPadding(0, if (catalog) 0 else dp(16), 0, 0)
         tableHeader?.visibility = if (catalog && playlistSearchMode) View.GONE else View.VISIBLE
-        status.visibility = if (compact && status.text.isBlank()) View.GONE else View.VISIBLE
+        updateMusicLoading()
+    }
+    private fun updateMusicLoading() {
+        val catalog = isCatalogPage
+        val grid = catalog && playlistSearchMode
+        val noResults = if (grid) playlistSearchResults.isEmpty() else allSongs.isEmpty()
+        val firstLoad = loadJob != null && noResults
+        resultsSkeleton.kind = if (grid) LoadingSkeleton.Kind.PLAYLIST_SEARCH else LoadingSkeleton.Kind.SONGS
+        resultsEmpty.showLoading(firstLoad)
+        status.visibility = when {
+            catalog && !uiLayout.expanded && status.text.isBlank() -> View.GONE
+            firstLoad -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
+    }
+    private fun cancelMusicLoad() {
+        val previous = loadJob
+        loadJob = null
+        previous?.cancel()
+        if (::resultsEmpty.isInitialized) updateMusicLoading()
+    }
+    private fun startMusicLoad(load: suspend CoroutineScope.() -> Unit) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                load()
+            } finally {
+                if (loadJob === coroutineContext[Job]) {
+                    loadJob = null
+                    updateMusicLoading()
+                }
+            }
+        }
+        loadJob = job
+        updateMusicLoading()
+        job.start()
     }
     private fun updatePageTitle() {
         val playlist = activePlaylist.takeUnless { onlineMode }
@@ -1091,7 +1290,7 @@ class MainActivity : FragmentActivity() {
         updateSearchChrome()
     }
     private fun resetCatalogResults() {
-        loadJob?.cancel(); suggestionJob?.cancel(); searchGeneration++; catalogLoading = false
+        cancelMusicLoad(); suggestionJob?.cancel(); searchGeneration++; catalogLoading = false
         allSongs = emptyList(); visibleSongs = emptyList(); playlistSearchResults = emptyList()
         searchPage = 0; searchedText = ""; searchNextPages = emptyMap(); pendingScroll = null; pendingPlaylistGridState = null
         list.adapter = null; clearPlaylistSearchGrid(); loadMore.visibility = View.GONE
@@ -1164,6 +1363,7 @@ class MainActivity : FragmentActivity() {
         entry(items, 59657, R.string.ui_27c95ec6b766, 0) { navigateToPage(0) }
         entry(items, 59656, R.string.download_page, 4) { navigateToPage(4) }
         entry(items, 59696, R.string.ui_a9531e47b75d, PAGE_LOCAL) { openLocalPage(true) }
+        entry(items, 59658, R.string.listening_stats_title, R.id.listening_stats_page) { showListeningStats() }
         entry(items, 59655, R.string.settings_title) { showSettings() }
         addView(ScrollView(this@MainActivity).apply { isVerticalScrollBarEnabled = false; addView(items) }, LinearLayout.LayoutParams(-1, 0, 1f))
         entry(this, 59680, R.string.ui_38844b135cf7) { showNavigationActions() }
@@ -1193,6 +1393,7 @@ class MainActivity : FragmentActivity() {
         items.addView(View(this@MainActivity).apply { setBackgroundColor(palette.divider) }, LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(10), dp(16), dp(10), dp(16)) })
         entry(59696, R.string.ui_a9531e47b75d, PAGE_LOCAL) { openLocalPage(true) }
         entry(59687, R.string.ui_727036c7fc2a) { showSyncSettings() }
+        entry(59658, R.string.listening_stats_title, R.id.listening_stats_page) { showListeningStats() }
         entry(59655, R.string.settings_title) { showSettings() }
         entry(59659, R.string.ui_788db1cfec2a) { openSettings("theme") }
         addView(ScrollView(this@MainActivity).apply { isVerticalScrollBarEnabled = false; addView(items) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1207,7 +1408,19 @@ class MainActivity : FragmentActivity() {
         addView(more, LinearLayout.LayoutParams(-1, dp(48)))
     }
     private fun updateNavigationSelection() {
-        val current = when { navigation?.currentDestination?.id == R.id.downloads_page -> 4; navigation?.currentDestination?.id == R.id.playlist_browser -> 3; navigation?.currentDestination?.id == R.id.charts_page -> 2; boardMode -> 2; onlinePlaylistMode -> 3; onlineMode -> 1; activePlaylist != null -> 0; else -> PAGE_LOCAL }
+        val current = when (navigation?.currentDestination?.id) {
+            R.id.listening_stats_page -> R.id.listening_stats_page
+            R.id.downloads_page -> 4
+            R.id.playlist_browser -> 3
+            R.id.charts_page -> 2
+            else -> when {
+                boardMode -> 2
+                onlinePlaylistMode -> 3
+                onlineMode -> 1
+                activePlaylist != null -> 0
+                else -> PAGE_LOCAL
+            }
+        }
         navigationItems.forEach { (page, item) ->
             val selected = current == page
             item.isSelected = selected; item.setTextColor(if (selected) palette.primary else palette.muted)
@@ -1299,9 +1512,10 @@ class MainActivity : FragmentActivity() {
         return find(window.decorView)
     }
     private fun openLocalPage(requestPermission: Boolean) {
+        val fade = onlineMode && navigation?.currentDestination?.id == R.id.music_page
         playlistDrawer?.close()
         showMusicPage()
-        loadJob?.cancel()
+        cancelMusicLoad()
         if (onlineMode || activePlaylist != null) {
             allSongs = emptyList()
             pendingScroll = null
@@ -1309,6 +1523,7 @@ class MainActivity : FragmentActivity() {
         onlineMode = false; boardMode = false; onlinePlaylistMode = false; activePlaylist = null
         updateListAction(); loadMore.visibility = View.GONE
         heading.text = getString(R.string.ui_33eeaa47c231); search.text.clear(); setSearchVisible(false)
+        if (fade) fadeMusicPage()
         if (hasAudioPermission()) {
             filterSongs()
             loadSongs()
@@ -1318,12 +1533,19 @@ class MainActivity : FragmentActivity() {
         }
     }
     private fun openSearchPage(showTools: Boolean = true) {
+        val fade = !isCatalogPage && navigation?.currentDestination?.id == R.id.music_page
         playlistDrawer?.close(false)
         showMusicPage()
         onlineMode = true; boardMode = false; onlinePlaylistMode = false; updateListAction(); activePlaylist = null; heading.text = getString(R.string.ui_e07216a6d505, sourceLabel()); loadMore.visibility = View.GONE
         search.text.clear(); setSearchVisible(true); resetCatalogResults()
+        if (fade) fadeMusicPage()
         if (showTools && preferences.hotSearch && uiLayout.expanded) showSearchTools()
     }
+    private fun fadeMusicPage() {
+        if (suppressPageNavigation || !homePageMemoryReady) return
+        activeMusicFragment()?.takeIf { it.isResumed && it !is PlaylistSongsFragment }?.view?.let(PageMotion::fadeIn)
+    }
+
     private fun showDislikeRules() {
         val store = DislikeStore(applicationContext)
         val input = EditText(this).apply {
@@ -1420,6 +1642,14 @@ class MainActivity : FragmentActivity() {
             }).createContent()
     }
     private fun showSettings() = openSettings()
+    private fun showListeningStats() {
+        val nav = navigation ?: return
+        if (supportFragmentManager.isStateSaved || nav.currentDestination?.id == R.id.listening_stats_page) return
+        hidePageKeyboard()
+        search.clearFocus()
+        nav.navigate(R.id.listening_stats_page, null, PageMotion.options().build())
+    }
+    internal fun listeningStatsAppearance() = palette to lx
     private fun showSources() = openSettings("sources")
     internal fun openSettings(category: String? = null, state: Bundle? = null) {
         settingsFragment()?.let { existing -> category?.let(existing::selectCategory); return }
@@ -1430,16 +1660,36 @@ class MainActivity : FragmentActivity() {
             pendingScroll = musicResultsList().let { it.firstVisiblePosition to (it.getChildAt(0)?.top ?: 0) }
             if (isCatalogPage && playlistSearchMode) pendingPlaylistGridState = playlistSearchGrid.onSaveInstanceState()
         }
-        navigation?.navigate(R.id.settings_page, SettingsFragment.create(saved).arguments, NavOptions.Builder().setLaunchSingleTop(true).build())
+        navigation?.navigate(R.id.settings_page, SettingsFragment.create(saved).arguments, PageMotion.options().setLaunchSingleTop(true).build())
     }
     private fun navigationHost() = supportFragmentManager.findFragmentById(R.id.main_nav_host) as? NavHostFragment
     internal fun settingsFragment() = navigationHost()?.childFragmentManager?.primaryNavigationFragment as? SettingsFragment
     private fun activeMusicFragment() = navigationHost()?.childFragmentManager?.primaryNavigationFragment as? MusicPageFragment
     internal fun musicPageContent(): View = musicContent
+    internal fun musicPageContent(playlistDetail: Boolean): View? = when {
+        playlistDetail -> musicContent.takeIf { playlistContentActive }
+        playlistContentActive -> parkedMusicPage?.musicContent
+        else -> musicContent
+    }
+    internal fun musicPageSurface(): Int = palette.surface
+    internal fun isCurrentPlaylistPage(fragment: MusicPageFragment) =
+        navigation?.currentDestination?.id == R.id.playlist_songs && activeMusicFragment() === fragment
+    internal fun gridAnchor(grid: PlaylistGrid, card: View?, source: Int): GridAnchor? =
+        findViewById<View>(R.id.main_nav_host)?.let { grid.anchor(card, it, source) }
+
+    internal fun gridMotionSource(anchor: GridAnchor): PlaylistGrid? = when (anchor.source) {
+        R.id.music_page -> parkedMusicPage?.playlistSearchGrid ?: playlistSearchGrid.takeUnless { playlistContentActive }
+        R.id.playlist_browser -> navigationHost()?.childFragmentManager?.fragments
+            ?.firstNotNullOfOrNull { (it as? PlaylistBrowserFragment)?.motionGrid() }
+        else -> null
+    }
+
+    internal fun gridMotionViewport(): View? = findViewById(R.id.main_nav_host)
     internal fun navigationController(): NavController = requireNotNull(navigation)
     internal fun openAppNavigation() = showNavigation()
     internal fun openPlaylistLink() = showPlaylistLink()
-    internal fun openBrowserPlaylist(playlist: OnlinePlaylist) = loadOnlinePlaylist(playlist)
+    internal fun openBrowserPlaylist(playlist: OnlinePlaylist, anchor: GridAnchor? = null) =
+        loadOnlinePlaylist(playlist, anchor = anchor)
     internal fun chartsFragment() = navigationHost()?.childFragmentManager?.primaryNavigationFragment as? ChartsFragment
     internal fun playPageSongs(songs: List<Song>, position: Int) {
         val song = songs.getOrNull(position) ?: return
@@ -1473,7 +1723,7 @@ class MainActivity : FragmentActivity() {
         val nav = navigation ?: return
         if (supportFragmentManager.isStateSaved || nav.currentDestination?.id == R.id.downloads_page) return
         hidePageKeyboard()
-        if (!nav.popBackStack(R.id.downloads_page, false)) nav.navigate(R.id.downloads_page)
+        if (!nav.popBackStack(R.id.downloads_page, false)) nav.navigate(R.id.downloads_page, null, PageMotion.options().build())
     }
     private fun hidePageKeyboard() {
         (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(currentFocus?.windowToken, 0)
@@ -1484,6 +1734,8 @@ class MainActivity : FragmentActivity() {
             supportFragmentManager.beginTransaction().replace(R.id.main_nav_host, it).setPrimaryNavigationFragment(it).commitNow()
         }
         navigation = host.navController
+        playlistContentActive = host.navController.currentDestination?.id == R.id.playlist_songs ||
+            retainedPageState.beforePlaylist != null || beforePlaylistSaved != null
         navigation?.addOnDestinationChangedListener { _, destination, _ ->
             choicesPopup.dismiss()
             if (destination.id != R.id.settings_page && returnToPlayerFromSettings) {
@@ -1495,8 +1747,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
             if (destination.id != R.id.music_page) playlistDrawer?.close(false)
+            if (destination.id == R.id.playlist_songs && !playlistContentActive) preparePlaylistContent()
+            if (destination.id == R.id.music_page) restoreMusicContent()
             if (destination.id == R.id.music_page && (retainedPageState.beforePlaylist != null || beforePlaylistSaved != null)) {
-                loadJob?.cancel()
+                cancelMusicLoad()
                 retainedPageState.page = retainedPageState.beforePlaylist
                 val reload = retainedPageState.beforePlaylist?.loading != false
                 retainedPageState.beforePlaylist = null
@@ -1505,8 +1759,9 @@ class MainActivity : FragmentActivity() {
             }
             updateDestinationChrome()
             rememberHomePage()
+            updatePageBackHandling()
         }
-        onBackPressedDispatcher.addCallback(this, playlistDrawerBack)
+        updatePageBackHandling()
         updateDestinationChrome()
     }
     private fun showMusicPage() {
@@ -1518,7 +1773,7 @@ class MainActivity : FragmentActivity() {
         val nav = navigation ?: return
         if (supportFragmentManager.isStateSaved || nav.currentDestination?.id == R.id.playlist_browser) return
         hidePageKeyboard()
-        if (!nav.popBackStack(R.id.playlist_browser, false)) nav.navigate(R.id.playlist_browser)
+        if (!nav.popBackStack(R.id.playlist_browser, false)) nav.navigate(R.id.playlist_browser, null, PageMotion.options().build())
     }
     internal fun settingsPlayer(): PlaybackService? = service
     internal fun settingsActions() = SettingsActions(
@@ -1544,6 +1799,7 @@ class MainActivity : FragmentActivity() {
         }, REQUEST_LOG_EXPORT)
     }
     internal fun refreshSettingsPreferences() {
+        updatePageBackHandling()
         service?.refreshPreferences(); filterSongs(); service?.state?.value?.let(::renderPlayer)
         refreshBilibiliSearchAvailability()
     }
@@ -1610,6 +1866,7 @@ class MainActivity : FragmentActivity() {
         status.text = previousStatus; loadMore.visibility = moreVisibility; updateSearchChrome()
         service?.state?.value?.let(::renderPlayer); updateArtwork()
         settingsFragment()?.applyTheme()
+        (navigationHost()?.childFragmentManager?.primaryNavigationFragment as? ListeningStatsFragment)?.applyTheme()
         ScreenInsets.styleSystemBars(window, theme.dark)
         if (Build.VERSION.SDK_INT >= 30) {
             val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -1631,8 +1888,7 @@ class MainActivity : FragmentActivity() {
         hidePageKeyboard()
         playlistDrawer?.close(false)
         val fragment = PlaybackListFragment.create(page)
-        val transaction = manager.beginTransaction().setReorderingAllowed(true)
-            .setCustomAnimations(R.animator.player_enter, R.animator.player_exit, R.animator.player_enter, R.animator.player_exit)
+        val transaction = PageMotion.apply(manager.beginTransaction().setReorderingAllowed(true))
         playerFragment()?.let(transaction::hide)
         transaction.add(R.id.player_host, fragment, PlaybackListFragment.TAG)
             .setPrimaryNavigationFragment(fragment)
@@ -1729,19 +1985,19 @@ class MainActivity : FragmentActivity() {
                 }
             }.show()
     }
-    private fun loadOnlinePlaylist(playlist: OnlinePlaylist, append: Boolean = false) {
+    private fun loadOnlinePlaylist(playlist: OnlinePlaylist, append: Boolean = false, anchor: GridAnchor? = null) {
         val nav = navigation
         if (!suppressPageNavigation && !append) {
             if (nav == null || supportFragmentManager.isStateSaved) return
-            if (nav.currentDestination?.id != R.id.playlist_songs) openPlaylistDetails(nav)
+            if (nav.currentDestination?.id != R.id.playlist_songs) openPlaylistDetails(nav, anchor)
         }
         val more = append && onlinePlaylistMode && selectedOnlinePlaylist == playlist && onlinePlaylistPage > 0
         val page = if (more) onlinePlaylistPage + 1 else 1
         onlineMode = true; boardMode = false; onlinePlaylistMode = true; updateListAction(); activePlaylist = null
         selectedOnlinePlaylist = playlist; heading.text = "›   ${playlist.name}"; setSearchVisible(false)
         if (!more) { allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null; onlinePlaylistPage = 0 }
-        loadJob?.cancel(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_aed6f82d382c)
-        loadJob = scope.launch {
+        cancelMusicLoad(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_aed6f82d382c)
+        startMusicLoad {
             try {
                 val items = onlinePlaylistSongs(playlist, page)
                 if (onlinePlaylistMode && selectedOnlinePlaylist == playlist) {
@@ -1752,8 +2008,9 @@ class MainActivity : FragmentActivity() {
             catch (e: Exception) { if (onlinePlaylistMode) { status.text = getString(R.string.ui_31206f5478ba, java.lang.String.valueOf(e.localizedMessage)); if (more) loadMore.visibility = View.VISIBLE } }
         }
     }
-    private fun openPlaylistDetails(nav: NavController) {
+    private fun openPlaylistDetails(nav: NavController, anchor: GridAnchor?) {
         hidePageKeyboard()
+        search.clearFocus()
         while (nav.popBackStack(R.id.playlist_songs, inclusive = false, saveState = true)) {
             // Navigation saves the pages above each old detail under the detail's destination ID.
             // Remove the detail and restore those pages together so the latest source stays on top.
@@ -1763,13 +2020,15 @@ class MainActivity : FragmentActivity() {
                 .build())
         }
         if (retainedPageState.beforePlaylist == null && beforePlaylistSaved == null) retainedPageState.beforePlaylist = pageSnapshot()
-        nav.navigate(R.id.playlist_songs)
+        preparePlaylistContent()
+        val origin = anchor?.takeIf { it.source == nav.currentDestination?.id }
+        nav.navigate(R.id.playlist_songs, origin?.arguments(), PageMotion.options(grid = origin != null).build())
     }
     private fun showBoards() {
         val nav = navigation ?: return
         if (supportFragmentManager.isStateSaved || nav.currentDestination?.id == R.id.charts_page) return
         hidePageKeyboard()
-        if (!nav.popBackStack(R.id.charts_page, false)) nav.navigate(R.id.charts_page)
+        if (!nav.popBackStack(R.id.charts_page, false)) nav.navigate(R.id.charts_page, null, PageMotion.options().build())
     }
     private fun loadBoard(board: Board, append: Boolean = false) {
         showMusicPage()
@@ -1778,8 +2037,8 @@ class MainActivity : FragmentActivity() {
         onlineMode = true; boardMode = true; onlinePlaylistMode = false; updateListAction(); activePlaylist = null
         selectedBoard = board; heading.text = "›   ${board.name}"; setSearchVisible(false)
         if (!more) { allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null; boardPage = 0 }
-        loadJob?.cancel(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_4760ac1e18cc)
-        loadJob = scope.launch {
+        cancelMusicLoad(); loadMore.visibility = View.GONE; status.text = getString(R.string.ui_4760ac1e18cc)
+        startMusicLoad {
             try {
                 val items = OnlineBoards().songs(board, page)
                 if (boardMode && selectedBoard == board) {
@@ -1823,9 +2082,11 @@ class MainActivity : FragmentActivity() {
         if (service == null || hasOverlayBackStackEntry(PlayerDetailFragment.TAG)) return
         if (supportFragmentManager.isStateSaved) { pendingPlayerOpen = true; return }
         hidePageKeyboard(); playlistDrawer?.close(false)
+        suggestionJob?.cancel()
+        (search as? AutoCompleteTextView)?.dismissDropDown()
+        search.clearFocus()
         val fragment = PlayerDetailFragment()
-        supportFragmentManager.beginTransaction().setReorderingAllowed(true)
-            .setCustomAnimations(R.animator.player_enter, R.animator.player_exit, R.animator.player_enter, R.animator.player_exit)
+        PageMotion.apply(supportFragmentManager.beginTransaction().setReorderingAllowed(true))
             .add(R.id.player_host, fragment, PlayerDetailFragment.TAG)
             .setPrimaryNavigationFragment(fragment)
             .addToBackStack(PlayerDetailFragment.TAG).commit()
@@ -1996,7 +2257,7 @@ class MainActivity : FragmentActivity() {
     private fun hasAudioPermission(): Boolean = checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED
     private fun audioPermission(): String = PermissionPolicy.audio(Build.VERSION.SDK_INT)
     private fun showLocalPermissionPrompt() {
-        loadJob?.cancel(); allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null
+        cancelMusicLoad(); allSongs = emptyList(); visibleSongs = emptyList(); list.adapter = null
         status.text = getString(R.string.ui_799c8f89223c)
         status.setTextColor(palette.primary)
         status.contentDescription = getString(R.string.ui_ccdab23ef0b3)
@@ -2103,8 +2364,8 @@ class MainActivity : FragmentActivity() {
         }
     }
     private fun loadSongs() {
-        loadJob?.cancel()
-        loadJob = scope.launch {
+        cancelMusicLoad()
+        startMusicLoad {
             try {
                 allSongs = LocalMusic(applicationContext).load()
                 filterSongs()
@@ -2122,13 +2383,13 @@ class MainActivity : FragmentActivity() {
     private fun openMyLists() {
         playlistDrawer?.close(false)
         showMusicPage()
-        loadJob?.cancel()
+        cancelMusicLoad()
         val lastId = activePlaylist.takeUnless { onlineMode }?.id
             ?: preferences.string("list.lastOpenedId", "").toLongOrNull()
-        loadJob = scope.launch {
+        startMusicLoad {
             try {
                 val items = playlists.list()
-                if (navigation?.currentDestination?.id != R.id.music_page) return@launch
+                if (navigation?.currentDestination?.id != R.id.music_page) return@startMusicLoad
                 val selected = items.firstOrNull { it.id == lastId } ?: items.first { it.syncId == "love" }
                 // Hand the completed lookup over to the selected playlist's song loader.
                 loadJob = null
@@ -2141,7 +2402,7 @@ class MainActivity : FragmentActivity() {
         preferences.set("list.lastOpenedId", playlist.id.toString())
         playlistDrawer?.close()
         showMusicPage()
-        loadJob?.cancel()
+        cancelMusicLoad()
         val switching = onlineMode || activePlaylist?.id != playlist.id
         if (switching) {
             allSongs = emptyList()
@@ -2152,8 +2413,8 @@ class MainActivity : FragmentActivity() {
         loadMore.visibility = View.GONE
         heading.text = "›   ${playlist.displayName}"
         search.text.clear()
-        if (switching) { setSearchVisible(false); filterSongs() }
-        loadJob = scope.launch {
+        if (switching) { setSearchVisible(false); filterSongs(); fadeMusicPage() }
+        startMusicLoad {
             try { allSongs = playlists.songs(playlist.id); filterSongs() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { status.text = getString(R.string.ui_ef6e30183259, java.lang.String.valueOf(e.localizedMessage)) }
@@ -2757,8 +3018,7 @@ class MainActivity : FragmentActivity() {
         (search as? AutoCompleteTextView)?.dismissDropDown()
         search.clearFocus()
         val fragment = SearchHistoryFragment.create(searchSource)
-        val transaction = manager.beginTransaction().setReorderingAllowed(true)
-            .setCustomAnimations(R.animator.player_enter, R.animator.player_exit, R.animator.player_enter, R.animator.player_exit)
+        val transaction = PageMotion.apply(manager.beginTransaction().setReorderingAllowed(true))
         manager.primaryNavigationFragment?.takeIf { it.id == R.id.player_host }?.let(transaction::hide)
         transaction.add(R.id.player_host, fragment, SearchHistoryFragment.TAG)
             .setPrimaryNavigationFragment(fragment)
@@ -2785,17 +3045,17 @@ class MainActivity : FragmentActivity() {
         val source = searchSource
         val playlists = playlistSearchMode
         val cursor = if (more) searchNextPages else null
-        loadJob?.cancel()
+        cancelMusicLoad()
         val generation = ++searchGeneration
         if (!more) { allSongs = emptyList(); visibleSongs = emptyList(); playlistSearchResults = emptyList(); searchPage = 0; list.adapter = null; clearPlaylistSearchGrid() }
         catalogLoading = true
         setCatalogStatus(getString(R.string.ui_c37059a3d9df))
         loadMore.visibility = View.GONE
         fun current() = generation == searchGeneration && isCatalogPage && source == searchSource && playlists == playlistSearchMode && search.text.toString().trim() == query
-        loadJob = scope.launch {
+        startMusicLoad {
             try {
                 val result = if (playlists) searchCatalog.playlists(query, source, cursor) else searchCatalog.songs(query, source, cursor)
-                if (!current()) return@launch
+                if (!current()) return@startMusicLoad
                 catalogLoading = false
                 searchedText = query; searchPage++; searchNextPages = result.nextPages
                 if (playlists) {
@@ -2911,7 +3171,8 @@ class MainActivity : FragmentActivity() {
         if (startupPlayerPending && song != null) { startupPlayerPending = false; showPlayerDetails() }
     }
     private fun updateMiniPlayerVisibility(song: Song?) {
-        miniBar.visibility = if (navigation?.currentDestination?.id == R.id.settings_page || preferences.autoHidePlayer && song == null) View.GONE else View.VISIBLE
+        miniBar.visibility = if (navigation?.currentDestination?.id in setOf(R.id.settings_page, R.id.listening_stats_page) ||
+            preferences.autoHidePlayer && song == null) View.GONE else View.VISIBLE
         seek.visibility = miniBar.visibility
     }
     private fun updateLyric(position: Int) {

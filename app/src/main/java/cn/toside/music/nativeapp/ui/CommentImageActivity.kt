@@ -10,9 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.Space
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -57,7 +55,7 @@ internal class CommentImageModel(private val artwork: Artwork, private val url: 
 }
 
 /** An internal image page, with the comment list kept underneath in the activity back stack. */
-class CommentImageActivity : FragmentActivity() {
+class CommentImageActivity : PageActivity() {
     private lateinit var image: ZoomableImageView
     internal val model: CommentImageModel by lazy {
         ViewModelProvider(this, object : ViewModelProvider.Factory {
@@ -87,8 +85,15 @@ class CommentImageActivity : FragmentActivity() {
         if (savedInstanceState?.containsKey("image-zoom") == true) image.restore(ImageViewport.Position(
             savedInstanceState.getFloat("image-zoom", 1f), savedInstanceState.getFloat("image-x", 0.5f), savedInstanceState.getFloat("image-y", 0.5f)))
         body.addView(image, FrameLayout.LayoutParams(-1, -1))
-        val progress = ProgressBar(this).apply { indeterminateTintList = android.content.res.ColorStateList.valueOf(palette.primary) }
-        body.addView(progress, FrameLayout.LayoutParams(styles.dp(40), styles.dp(40), Gravity.CENTER))
+        val placeholder = LoadingSkeleton(this, palette, LoadingSkeleton.Kind.IMAGE)
+        val imageLoading = FrameLayout(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = getString(R.string.ui_21bd738e0d71)
+            setPadding(styles.dp(24), styles.dp(24), styles.dp(24), styles.dp(24))
+            addView(placeholder, FrameLayout.LayoutParams(-1, -1))
+            visibility = View.GONE
+        }
+        body.addView(imageLoading, FrameLayout.LayoutParams(-1, -1))
         val error = FrameLayout(this).apply { tag = "comment-image-error"; setPadding(styles.dp(24), styles.dp(24), styles.dp(24), styles.dp(24)) }
         val errorContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         errorContent.addView(styles.label(getString(R.string.comments_image_error), 16f, palette.foreground).apply { gravity = Gravity.CENTER })
@@ -108,7 +113,7 @@ class CommentImageActivity : FragmentActivity() {
         setContentView(root); ScreenInsets.install(window, root); ScreenInsets.styleSystemBars(window, theme.dark)
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect { state ->
             state.bitmap?.let(image::image)
-            progress.visibility = if (state.loading) View.VISIBLE else View.GONE
+            imageLoading.visibility = if (state.loading) View.VISIBLE else View.GONE
             error.visibility = if (state.failed) View.VISIBLE else View.GONE
             reason.text = state.error?.let { imageFailureMessage(this@CommentImageActivity, it) }.orEmpty()
         } } }

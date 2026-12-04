@@ -302,8 +302,10 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         song
     }
 
-    internal suspend fun playbackUri(song: Song, preferred: String): Uri? = withContext(Dispatchers.IO) {
-        val matches = list().filter { it.status == DownloadStatus.COMPLETE && it.song.source == song.source && it.song.id == song.id }
+    internal suspend fun playbackUri(song: Song, preferred: String, candidates: List<DownloadTask>? = null): Uri? = withContext(Dispatchers.IO) {
+        val matches = (candidates ?: list()).filter {
+            it.status == DownloadStatus.COMPLETE && it.song.source == song.source && it.song.id == song.id
+        }
             .sortedWith(compareBy<DownloadTask> { it.quality != preferred }.thenBy {
                 PLAYBACK_QUALITIES.indexOf(it.quality).takeIf { rank -> rank >= 0 } ?: Int.MAX_VALUE
             })

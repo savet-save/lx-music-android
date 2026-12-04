@@ -33,7 +33,6 @@ import androidx.activity.viewModels
 import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -52,7 +51,10 @@ import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 
-class KaraokeActivity : FragmentActivity() {
+class KaraokeActivity : PageActivity() {
+    private val studioBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = goBack()
+    }
     private val studio by viewModels<KaraokeViewModel>()
     private val song by lazy { intent.getBundleExtra(SONG)?.let { value ->
         Song(value.getLong("id"), value.getString("uri").orEmpty().toUri(), value.getString("title").orEmpty(),
@@ -141,9 +143,7 @@ class KaraokeActivity : FragmentActivity() {
         setContentView(root)
         ScreenInsets.install(window, root)
         ScreenInsets.styleSystemBars(window, theme.dark)
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { goBack() }
-        })
+        onBackPressedDispatcher.addCallback(this, studioBack)
         if (song == null) studio.showLibrary(true)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { studio.state.collect(::render) }
@@ -207,12 +207,15 @@ class KaraokeActivity : FragmentActivity() {
     private fun goBack() {
         val state = studio.state.value
         if (state.libraryOpen && song != null) { studio.showLibrary(false); return }
-        if (state.stage in setOf(KaraokeStage.RECORDING, KaraokeStage.PAUSED, KaraokeStage.MIXING) ||
-            state.stage == KaraokeStage.REVIEW && state.saved == null) {
+        if (hasUnfinishedRecording(state)) {
             studio.pause()
             confirm(R.string.karaoke_leave_draft, ::finish)
         } else finish()
     }
+
+    private fun hasUnfinishedRecording(state: KaraokeState) =
+        state.stage in setOf(KaraokeStage.RECORDING, KaraokeStage.PAUSED, KaraokeStage.MIXING) ||
+            state.stage == KaraokeStage.REVIEW && state.saved == null
 
     private fun confirm(title: Int, proceed: () -> Unit) {
         AlertDialog.Builder(this).setMessage(title).setNegativeButton(android.R.string.cancel, null)
@@ -430,6 +433,7 @@ class KaraokeActivity : FragmentActivity() {
     }
 
     private fun render(state: KaraokeState) {
+        studioBack.isEnabled = state.libraryOpen && song != null || hasUnfinishedRecording(state)
         val inLibrary = song == null || state.libraryOpen
         headerTitle.setText(if (inLibrary) R.string.karaoke_library else R.string.karaoke_title)
         sectionButton.visibility = if (song != null) View.VISIBLE else View.GONE

@@ -9,8 +9,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
-import androidx.activity.OnBackPressedCallback
-import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.CreationExtras
@@ -21,7 +19,7 @@ import cn.toside.music.nativeapp.online.*
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-class ChartsFragment : Fragment() {
+class ChartsFragment : PageFragment() {
     internal val model: ChartsViewModel by viewModels {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -35,7 +33,7 @@ class ChartsFragment : Fragment() {
     private var source: TextView? = null
     private var board: TextView? = null
     private var status: TextView? = null
-    private var empty: TextView? = null
+    private var empty: LoadingContent? = null
     private var retry: TextView? = null
     private var more: TextView? = null
     private var progress: ProgressBar? = null
@@ -45,7 +43,6 @@ class ChartsFragment : Fragment() {
     private var boardDrawer: HomeDrawerLayout? = null
     private var boardPicker: ListView? = null
     private var boardAdapter: BoardsAdapter? = null
-    private var boardBack: OnBackPressedCallback? = null
     internal val isBoardDrawerOpen get() = boardDrawer?.isOpen == true
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -77,7 +74,8 @@ class ChartsFragment : Fragment() {
                 val result = FrameLayout(context)
                 songs = ListView(context).apply { tag = "charts-songs"; divider = null; isVerticalScrollBarEnabled = false; setPadding(0, 0, 0, dp(56)); clipToPadding = false }
                 result.addView(songs, FrameLayout.LayoutParams(-1, -1))
-                empty = styles.label("", 16f, palette.muted).apply { gravity = Gravity.CENTER; maxLines = 3 }
+                val emptyLabel = styles.label(getString(R.string.chart_empty), 16f, palette.muted).apply { gravity = Gravity.CENTER; maxLines = 3 }
+                empty = LoadingContent(context, emptyLabel, LoadingSkeleton(context, palette, LoadingSkeleton.Kind.CHART), getString(R.string.ui_4760ac1e18cc))
                 result.addView(empty, FrameLayout.LayoutParams(-1, -1)); songs?.emptyView = empty
                 more = control(getString(R.string.ui_af90a08fec8e)) { model.loadMore() }.apply { tag = "charts-more"; setBackgroundColor(palette.surface); visibility = View.GONE }
                 result.addView(more, FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM))
@@ -93,16 +91,15 @@ class ChartsFragment : Fragment() {
             }.also { boardPicker = it }
             boardDrawer = HomeDrawerLayout(context, content, picker, onRight = false, widthFraction = .5f,
                 tagPrefix = "charts-drawer", closeDescription = R.string.chart_close_picker,
-                onOpenChanged = { boardBack?.isEnabled = it })
+                onOpenChanged = { (activity as? MainActivity)?.updatePageBackHandling() })
             addView(boardDrawer, LinearLayout.LayoutParams(-1, 0, 1f))
             palette.textStyle(this)
         }
     }
+    internal fun drawerForBack() = boardDrawer?.takeIf { it.canHandleBack }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        boardBack = object : OnBackPressedCallback(false) {
-            override fun handleOnBackPressed() { boardDrawer?.close() }
-        }.also { requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, it) }
         val list = requireNotNull(songs)
         adapter = SongsAdapter().also { list.adapter = it }
         list.setOnItemClickListener { _, _, position, _ -> (requireActivity() as MainActivity).playPageSongs(model.state.value.songs, position) }
@@ -116,8 +113,9 @@ class ChartsFragment : Fragment() {
             }
         })
         renderPlayback((requireActivity() as MainActivity).settingsPlayer()?.state?.value?.song)
-        viewLifecycleOwner.lifecycleScope.launch { viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect(::render) } }
         model.ensureLoaded()
+        render(model.state.value)
+        viewLifecycleOwner.lifecycleScope.launch { viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect(::render) } }
         if (savedInstanceState?.getBoolean("board-drawer-open") == true) view.post {
             if (boardDrawer?.isAttachedToWindow == true) {
                 chooseBoard(false)
@@ -132,13 +130,13 @@ class ChartsFragment : Fragment() {
         source?.let { val text = UiPreferences.sourceName(requireContext(), state.board.source); if (it.text.toString() != text) it.text = text }
         board?.let { if (it.text.toString() != state.board.name) it.text = state.board.name }
         renderBoards()
-        progress?.visibility = if (state.loading) View.VISIBLE else View.INVISIBLE
+        progress?.visibility = if (state.loading && state.songs.isNotEmpty()) View.VISIBLE else View.INVISIBLE
         status?.text = state.error?.let { getString(R.string.chart_error, it) }.orEmpty()
         status?.visibility = if (state.error == null) View.GONE else View.VISIBLE
         retry?.visibility = if (state.error == null) View.GONE else View.VISIBLE
         more?.isEnabled = !state.loading
         if (state.error != null || !state.hasMore) more?.visibility = View.GONE
-        empty?.text = getString(if (state.loading) R.string.ui_4760ac1e18cc else R.string.chart_empty)
+        empty?.showLoading(state.loading && state.songs.isEmpty())
         val previous = adapter?.items.orEmpty()
         if (previous != state.songs) {
             val restore = if (previous.isEmpty()) model.scrollState else list.onSaveInstanceState()
@@ -183,7 +181,7 @@ class ChartsFragment : Fragment() {
     }
     override fun onStop() { platformPopup.dismiss(); super.onStop() }
     override fun onDestroyView() {
-        platformPopup.dismiss(); boardDrawer?.close(false); boardDrawer = null; boardPicker = null; boardAdapter = null; boardBack = null
+        platformPopup.dismiss(); boardDrawer?.close(false); boardDrawer = null; boardPicker = null; boardAdapter = null
         rememberPosition(); songs = null; adapter = null; source = null; board = null; status = null; empty = null; more = null; retry = null; progress = null
         super.onDestroyView()
     }

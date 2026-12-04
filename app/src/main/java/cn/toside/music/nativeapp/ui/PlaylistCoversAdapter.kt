@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -48,26 +49,43 @@ internal class PlaylistCoversAdapter(
         if (card.source.text.toString() != item.source) card.source.text = item.source
         card.contentDescription = listOf(item.name, item.author, if (showSource) UiPreferences.sourceName(context, item.source) else "").filter(String::isNotBlank).joinToString(" · ")
         card.tag = "playlist-card-${item.source}-${item.id}"
-        if (card.cover.tag != item.coverUrl) { card.job?.cancel(); card.cover.show(null); card.cover.tag = item.coverUrl }
+        if (card.cover.tag != item.coverUrl) {
+            card.job?.cancel(); card.cover.show(null); card.cover.tag = item.coverUrl
+            card.showLoading(false)
+        }
         // Measurement also binds cells. Keep a loaded image even after its LRU entry is evicted.
         if (card.cover.drawable != null) return card
         val cached = memory.get(item.coverUrl)
-        if (cached != null) card.cover.show(cached)
-        else if (item.coverUrl.isNotEmpty() && card.job?.isActive != true) card.job = work.launch {
-            try {
-                val bitmap = covers.withPermit { artwork.loadUrl(item.coverUrl) }
-                if (bitmap != null) {
-                    memory.put(item.coverUrl, bitmap)
-                    if (card.cover.tag == item.coverUrl) card.cover.show(bitmap)
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* Keep the placeholder and the playlist clickable. */ }
+        if (cached != null) {
+            card.cover.show(cached)
+            card.showLoading(false)
+        } else if (item.coverUrl.isNotEmpty() && card.job?.isActive != true) {
+            card.showLoading(true)
+            card.job = work.launch {
+                try {
+                    val bitmap = covers.withPermit { artwork.loadUrl(item.coverUrl) }
+                    if (bitmap != null) {
+                        memory.put(item.coverUrl, bitmap)
+                        if (card.cover.tag == item.coverUrl) card.cover.show(bitmap)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* Keep the playlist clickable when its image is unavailable. */ }
+                finally { if (isActive && card.cover.tag == item.coverUrl) card.showLoading(false) }
+            }
         }
         return card
     }
     private inner class CoverCard(context: Context) : LinearLayout(context) {
         var job: Job? = null
         val cover = FixedCoverView(context)
+        private val fallback = styles.label("LX", 22f, palette.primary).apply {
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val loading = LoadingSkeleton(context, palette, LoadingSkeleton.Kind.IMAGE).apply {
+            tag = "playlist-cover-loading"
+            visibility = View.INVISIBLE
+        }
         val title = styles.label("", 13.5f).apply {
             tag = "playlist-card-title"; maxLines = 2; minLines = 2; ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.TOP; setPadding(0, styles.dp(5), 0, 0)
@@ -82,12 +100,18 @@ internal class PlaylistCoversAdapter(
             orientation = VERTICAL
             val square = FrameLayout(context).apply {
                 background = styles.shape(palette.placeholder, 5); clipToOutline = true
-                addView(styles.label("LX", 22f, palette.primary).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
+                addView(fallback, FrameLayout.LayoutParams(-1, -1))
                 addView(cover, FrameLayout.LayoutParams(-1, -2))
+                addView(loading, FrameLayout.LayoutParams(-1, -1))
                 addView(source, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
             }
             addView(square, LayoutParams(-1, -2)); addView(title, LayoutParams(-1, -2))
             descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        fun showLoading(active: Boolean) {
+            // Both overlays keep their measured bounds as the cover pixels arrive.
+            fallback.visibility = if (active) View.INVISIBLE else View.VISIBLE
+            loading.visibility = if (active) View.VISIBLE else View.INVISIBLE
         }
     }
     private class FixedCoverView(context: Context) : ImageView(context) {

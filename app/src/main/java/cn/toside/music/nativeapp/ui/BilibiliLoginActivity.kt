@@ -17,7 +17,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
-import androidx.fragment.app.FragmentActivity
 import androidx.core.view.ViewCompat
 import cn.toside.music.nativeapp.R
 import cn.toside.music.nativeapp.online.*
@@ -27,7 +26,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 
-class BilibiliLoginActivity : FragmentActivity() {
+class BilibiliLoginActivity : PageActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val credentialsMutex = Mutex()
     private var operation: Job? = null
@@ -45,6 +44,7 @@ class BilibiliLoginActivity : FragmentActivity() {
     private lateinit var qrStatus: TextView
     private lateinit var qrImage: ImageView
     private lateinit var qrPlaceholder: TextView
+    private lateinit var qrLoading: LoadingSkeleton
     private lateinit var refreshQr: TextView
     private lateinit var saveQr: TextView
     private lateinit var manual: LinearLayout
@@ -77,6 +77,12 @@ class BilibiliLoginActivity : FragmentActivity() {
         qrImage = ImageView(this).apply { tag = "bili-qr-image"; scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = getString(R.string.bili_qr_title); visibility = View.GONE }
         qrPlaceholder = label(R.string.bili_qr_idle, 14f, Color.DKGRAY).apply { gravity = Gravity.CENTER }
         qrArea.addView(qrImage, FrameLayout.LayoutParams(-1, -1)); qrArea.addView(qrPlaceholder, FrameLayout.LayoutParams(-1, -1))
+        qrLoading = LoadingSkeleton(this, UiPalette(this, theme.copy(dark = false)), LoadingSkeleton.Kind.IMAGE).apply {
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = getString(R.string.bili_qr_loading)
+        }
+        qrArea.addView(qrLoading, FrameLayout.LayoutParams(dp(192), dp(192), Gravity.CENTER))
         panel.addView(qrArea, LinearLayout.LayoutParams(-1, dp(240)).apply { topMargin = dp(16) })
         qrStatus = label(R.string.bili_qr_idle, 13f, palette.muted).apply { tag = "bili-qr-status"; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(8)); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         panel.addView(qrStatus)
@@ -186,7 +192,11 @@ class BilibiliLoginActivity : FragmentActivity() {
 
     private fun resetQr(message: Int = R.string.bili_qr_idle) {
         qrSession = null; qrBitmap = null; qrImage.setImageDrawable(null); qrImage.visibility = View.GONE
-        qrPlaceholder.visibility = View.VISIBLE; qrPlaceholder.text = getString(message); qrStatus.text = getString(message); saveQr.isEnabled = false; saveQr.alpha = .45f
+        val loading = message == R.string.bili_qr_loading
+        qrLoading.visibility = if (loading) View.VISIBLE else View.GONE
+        qrPlaceholder.visibility = if (loading) View.GONE else View.VISIBLE
+        qrStatus.visibility = if (loading) View.INVISIBLE else View.VISIBLE
+        qrPlaceholder.text = getString(message); qrStatus.text = getString(message); saveQr.isEnabled = false; saveQr.alpha = .45f
     }
     private fun startQrLogin() {
         operation?.cancel(); qrOperation?.cancel(); save.isEnabled = true
@@ -197,6 +207,7 @@ class BilibiliLoginActivity : FragmentActivity() {
                 val session = qrClient.generate()
                 val bitmap = withContext(Dispatchers.Default) { LoginQrCode.bitmap(session.url) }
                 ensureActive(); qrSession = session; qrBitmap = bitmap; qrImage.setImageBitmap(bitmap)
+                qrLoading.visibility = View.GONE; qrStatus.visibility = View.VISIBLE
                 qrImage.visibility = View.VISIBLE; qrPlaceholder.visibility = View.GONE; saveQr.isEnabled = true; saveQr.alpha = 1f
                 pollQr(session)
             } catch (e: CancellationException) { throw e }

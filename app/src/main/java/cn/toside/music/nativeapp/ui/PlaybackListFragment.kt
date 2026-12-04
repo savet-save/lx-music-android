@@ -153,18 +153,21 @@ class PlaybackListFragment : Fragment() {
             visibility = View.GONE
             setOnClickListener { clear(songAdapter.songs) }
         }
-        private val message = styles.label(getString(R.string.ui_d04fcbda737f), 14f, palette.muted).apply {
+        private val message = styles.label("", 14f, palette.muted).apply {
             tag = "playback-list-empty"
             gravity = Gravity.CENTER
             maxLines = 3
             setPadding(styles.dp(16), 0, styles.dp(16), 0)
         }
+        private val emptyContent = LoadingContent(context, message,
+            LoadingSkeleton(context, palette, if (isQueue) LoadingSkeleton.Kind.QUEUE else LoadingSkeleton.Kind.HISTORY),
+            getString(R.string.ui_d04fcbda737f)).apply { showLoading(true) }
         private val songsList = ListView(context).apply {
             tag = "playback-list-songs"
             divider = null
             selector = styles.touch()
             setDrawSelectorOnTop(true)
-            emptyView = message
+            emptyView = emptyContent
             adapter = songAdapter
             setOnItemClickListener { _, row, _, _ -> (row as SongRow).playSong() }
             if (isQueue) setOnItemLongClickListener { _, row, _, _ ->
@@ -190,7 +193,7 @@ class PlaybackListFragment : Fragment() {
             addView(View(context).apply { setBackgroundColor(palette.divider) }, LayoutParams(-1, styles.dp(1)))
             addView(FrameLayout(context).apply {
                 addView(songsList, FrameLayout.LayoutParams(-1, -1))
-                addView(message, FrameLayout.LayoutParams(-1, -1))
+                addView(emptyContent, FrameLayout.LayoutParams(-1, -1))
             }, LayoutParams(-1, 0, 1f))
             palette.textStyle(this)
         }
@@ -199,6 +202,7 @@ class PlaybackListFragment : Fragment() {
             title.text = getString(page.count, numberFormat.format(songs.size.toLong()))
             clearButton.visibility = if (songs.isEmpty()) View.GONE else View.VISIBLE
             message.text = emptyMessage
+            emptyContent.showLoading(false)
             val firstLoad = songAdapter.songs.isEmpty()
             if (songAdapter.songs != songs || songAdapter.current != current) {
                 if (songAdapter.songs != songs) queueActions.dismiss()

@@ -1,4 +1,6 @@
 <resources>
+    <string name="settings_predictive_back">In-app predictive back</string>
+    <string name="settings_predictive_back_hint">On Android 14 and later, swipe back to preview the previous screen. When off, the transition plays after you complete the gesture.</string>
     <string name="settings_title">Settings</string>
     <string name="settings_basic">Basic settings</string>
     <string name="settings_playback">Playback</string>
