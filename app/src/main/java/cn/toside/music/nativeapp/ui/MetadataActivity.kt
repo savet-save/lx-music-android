@@ -12,7 +12,6 @@ import cn.toside.music.nativeapp.utils.DiagnosticLog
 import cn.toside.music.nativeapp.utils.PermissionPolicy
 import cn.toside.music.nativeapp.utils.readBounded
 
-import android.app.Activity
 import android.app.RecoverableSecurityException
 import android.content.Context
 import android.content.Intent
@@ -35,7 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Native tag editor with system-controlled write permission for shared media. */
-class MetadataActivity : Activity() {
+class MetadataActivity : PageActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var song: Song
     private lateinit var titleInput: EditText

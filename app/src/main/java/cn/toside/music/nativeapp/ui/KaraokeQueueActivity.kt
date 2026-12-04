@@ -10,7 +10,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -28,7 +27,7 @@ internal fun Context.karaokePreparationStatus(progress: KaraokePreparation.Progr
     Status.CANCELLING -> getString(R.string.karaoke_queue_cancelling)
 }
 
-class KaraokeQueueActivity : FragmentActivity() {
+class KaraokeQueueActivity : PageActivity() {
     override fun attachBaseContext(base: Context) = super.attachBaseContext(UiPreferences.context(base))
 
     override fun onCreate(savedInstanceState: Bundle?) {

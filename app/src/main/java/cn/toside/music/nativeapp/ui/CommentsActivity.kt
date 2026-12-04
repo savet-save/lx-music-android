@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -23,7 +22,7 @@ import org.json.JSONObject
 internal fun showComments(activity: Activity, song: Song) { activity.startActivity(CommentsActivity.intent(activity, song)) }
 
 /** A regular page in its own window/back stack; playback stays with the existing service. */
-class CommentsActivity : FragmentActivity() {
+class CommentsActivity : PageActivity() {
     private lateinit var content: CommentsContent
     internal val model: CommentsViewModel by lazy {
         ViewModelProvider(this, object : ViewModelProvider.Factory {

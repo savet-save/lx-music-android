@@ -247,6 +247,7 @@ internal class SettingsPage(
         toggle(R.string.ui_c9edbe7646fb, "common.showExitBtn", true)
         choice(R.string.ui_d715550e650d, "common.drawerLayoutPosition", arrayOf(text(R.string.ui_6a24b14f33c7), text(R.string.ui_1cf1d4d0b24b)), arrayOf("left", "right"), "left")
         toggle(R.string.home_page_swipe, "common.homePageScroll", true)
+        toggle(R.string.settings_predictive_back, AppPreferences.PREDICTIVE_BACK, true, R.string.settings_predictive_back_hint)
         toggle(R.string.reserve_status_bar, "common.alwaysKeepStatusbarHeight")
         toggle(R.string.ui_e3b61ed71904, "common.allowProgressBarSeek", true)
         toggle(R.string.ui_d7295a6e9a5a, "common.autoHidePlayBar")

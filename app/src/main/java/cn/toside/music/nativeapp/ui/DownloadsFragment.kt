@@ -18,7 +18,6 @@ import android.widget.ListView
 import android.widget.TextView
 import cn.toside.music.nativeapp.utils.ToastUtils
 import androidx.core.widget.doAfterTextChanged
-import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -32,7 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class DownloadsFragment : Fragment() {
+class DownloadsFragment : PageFragment() {
     private enum class Filter(val label: Int) {
         ALL(R.string.download_all), ACTIVE(R.string.download_active), PAUSED(R.string.download_paused),
         FAILED(R.string.download_errors), COMPLETE(R.string.download_complete);

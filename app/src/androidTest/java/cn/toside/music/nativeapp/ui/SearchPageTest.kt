@@ -1,11 +1,13 @@
 package cn.toside.music.nativeapp.ui
 
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.SystemClock
 import android.os.Build
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -14,6 +16,7 @@ import android.widget.EditText
 import android.widget.ListView
 import android.widget.GridView
 import android.widget.ImageView
+import android.widget.Switch
 import android.graphics.drawable.BitmapDrawable
 import android.widget.TextView
 import androidx.activity.BackEventCompat
@@ -24,6 +27,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.toside.music.nativeapp.R
+import cn.toside.music.nativeapp.data.AppPreferences
 import cn.toside.music.nativeapp.data.Song
 import cn.toside.music.nativeapp.data.Playlists
 import cn.toside.music.nativeapp.online.OnlinePlaylist
@@ -677,6 +681,121 @@ class SearchPageTest {
         awaitUi { nav.currentDestination?.id == R.id.music_page && activity.musicPageContent().isShown }
     }
 
+    @Test fun predictiveBackSwitchAppliesToTheNextGestureWithoutRecreating() {
+        val preferences = instrumentation.targetContext.getSharedPreferences("app-settings", 0)
+        val key = AppPreferences.PREDICTIVE_BACK
+        val previous = preferences.all[key] as? Boolean
+        preferences.edit().remove(key).commit()
+        try {
+            Fixture().use { fixture ->
+                val activity = fixture.activity
+                val host = activity.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
+                val manager = host.childFragmentManager
+                val dispatcher = activity.onBackPressedDispatcher
+                val start = BackEventCompat(0f, 400f, 0f, BackEventCompat.EDGE_LEFT)
+                val progress = BackEventCompat(100f, 400f, .4f, BackEventCompat.EDGE_LEFT)
+                instrumentation.runOnMainSync { activity.openSettings() }
+                awaitUi { activity.settingsFragment()?.isResumed == true }
+                val settings = activity.settingsFragment()!!
+                instrumentation.runOnMainSync {
+                    val toggle = settings.requireView().findViewWithTag<Switch>("settings-$key")
+                    assertTrue(toggle.isChecked)
+                    toggle.isChecked = false
+                    dispatcher.dispatchOnBackStarted(start)
+                    dispatcher.dispatchOnBackProgressed(progress)
+                }
+                instrumentation.waitForIdleSync()
+                instrumentation.runOnMainSync {
+                    assertSame(settings, manager.primaryNavigationFragment)
+                    assertFalse(manager.fragments.any { it is MusicPageFragment && it.view != null })
+                    dispatcher.dispatchOnBackCancelled()
+                    dispatcher.onBackPressed()
+                }
+                awaitUi { activity.navigationController().currentDestination?.id == R.id.music_page && activity.musicPageContent().isShown }
+                instrumentation.runOnMainSync { activity.openSettings() }
+                awaitUi { activity.settingsFragment()?.isResumed == true }
+                instrumentation.runOnMainSync {
+                    val toggle = activity.settingsFragment()!!.requireView().findViewWithTag<Switch>("settings-$key")
+                    assertFalse(toggle.isChecked)
+                    toggle.isChecked = true
+                    dispatcher.dispatchOnBackStarted(start)
+                }
+                awaitUi { manager.fragments.any { it is MusicPageFragment && it.view != null } }
+                instrumentation.runOnMainSync {
+                    dispatcher.dispatchOnBackProgressed(progress)
+                    dispatcher.dispatchOnBackCancelled()
+                }
+                awaitUi { activity.settingsFragment()?.isResumed == true }
+            }
+        } finally {
+            preferences.edit().apply { if (previous == null) remove(key) else putBoolean(key, previous) }.commit()
+        }
+    }
+
+    @Test fun searchGridAnimationExpandsFromTheTapAndReturnsAlongTheSamePath() = Fixture().use { fixture ->
+        val activity = fixture.activity
+        instrumentation.runOnMainSync {
+            activity.onlinePlaylistSongs = { _, _ -> listOf(song("kw", "Playlist track")) }
+            (field(activity, "search") as EditText).setText("tap origin")
+            root(activity).findViewWithTag<View>("search-tab-playlists").performClick()
+        }
+        val grid = field(activity, "playlistSearchGrid") as PlaylistGrid
+        awaitUi { grid.isShown && grid.childCount > 0 }
+        instrumentation.runOnMainSync {
+            val card = grid.getChildAt(0)
+            val cardLocation = IntArray(2).also(card::getLocationOnScreen)
+            val gridLocation = IntArray(2).also(grid::getLocationOnScreen)
+            val x = cardLocation[0] + .25f * card.width
+            val y = cardLocation[1] + .35f * card.height
+            val downTime = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                event.offsetLocation(-gridLocation[0].toFloat(), -gridLocation[1].toFloat())
+                try { grid.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+        }
+        awaitUi { activity.navigationController().currentDestination?.id == R.id.playlist_songs }
+        instrumentation.runOnMainSync {
+            val anchor = requireNotNull(GridAnchor.from(activity.navigationController().currentBackStackEntry?.arguments))
+            assertEquals(.25f, anchor.touchX, .06f)
+            assertEquals(.35f, anchor.touchY, .06f)
+            val viewport = requireNotNull(activity.gridMotionViewport())
+            val entering = View(activity)
+            val leaving = View(activity)
+            val enter = anchor.animator(entering, viewport, null, true) as ValueAnimator
+            val exit = anchor.animator(leaving, viewport, PlaylistGrid(activity), false) as ValueAnimator
+            enter.setCurrentFraction(.25f)
+            exit.setCurrentFraction(.75f)
+            assertTrue(entering.scaleX < 1f)
+            assertEquals(entering.scaleX, leaving.scaleX, .001f)
+            assertEquals(entering.scaleY, leaving.scaleY, .001f)
+            assertEquals(entering.alpha, leaving.alpha, .001f)
+            assertEquals(entering.clipBounds, leaving.clipBounds)
+            assertEquals(entering.pivotX, leaving.pivotX, .001f)
+            assertEquals(entering.pivotY, leaving.pivotY, .001f)
+        }
+        awaitUi { (field(activity, "list") as ListView).count == 1 }
+        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        val restored = try {
+            instrumentation.runOnMainSync { activity.recreate() }
+            instrumentation.waitForMonitorWithTimeout(monitor, 6000) as MainActivity
+        } finally { instrumentation.removeMonitor(monitor) }
+        fixture.activity = restored
+        val host = restored.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
+        val manager = host.childFragmentManager
+        awaitUi { manager.primaryNavigationFragment is PlaylistSongsFragment && restored.musicPageContent().isShown }
+        instrumentation.runOnMainSync {
+            restored.onBackPressedDispatcher.dispatchOnBackStarted(BackEventCompat(0f, 400f, 0f, BackEventCompat.EDGE_LEFT))
+        }
+        awaitUi {
+            manager.fragments.filterIsInstance<MusicPageFragment>().any {
+                it !is PlaylistSongsFragment && (it.view?.findViewWithTag<GridView>("search-playlist-grid")?.count ?: 0) > 0
+            }
+        }
+        instrumentation.runOnMainSync { restored.onBackPressedDispatcher.dispatchOnBackCancelled() }
+        awaitUi { manager.primaryNavigationFragment is PlaylistSongsFragment && restored.musicPageContent().isShown }
+    }
+
     @Test fun cancellingPlaylistBackKeepsContentAndCommittedBackRestoresSearch() {
         val context = instrumentation.targetContext
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName,
@@ -703,6 +822,7 @@ class SearchPageTest {
             val host = activity.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
             val manager = host.childFragmentManager
             val details = manager.primaryNavigationFragment as MusicPageFragment
+            assertEquals(R.id.music_page, GridAnchor.from(details.arguments)?.source)
             val content = activity.musicPageContent()
             val list = field(activity, "list") as ListView
             val detailAdapter = list.adapter

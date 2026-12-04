@@ -192,6 +192,12 @@ class PlaylistBrowserTest {
             main { grid.performItemClick(grid.getChildAt(0), first, first.toLong()) }
             await { activity.navigationController().currentDestination?.id == R.id.playlist_songs }
             await { (field(activity, "list") as ListView).adapter?.count == 1 }
+            main {
+                val anchor = GridAnchor.from(activity.navigationController().currentBackStackEntry?.arguments)
+                assertEquals(R.id.playlist_browser, anchor?.source)
+                assertEquals(.5f, anchor!!.touchX, 0f)
+                assertEquals(.5f, anchor.touchY, 0f)
+            }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             await { browser(activity)?.isResumed == true }
             fragment = browser(activity)!!; assertSame(model, fragment.model)
