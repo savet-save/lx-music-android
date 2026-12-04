@@ -114,6 +114,7 @@ internal class SettingsPage(
     internal val backgroundColor get() = palette.surface
     internal fun close() { choicePopup.dismiss(); section?.close(); scope.cancel() }
     internal fun dismissPopups() { choicePopup.dismiss() }
+    internal fun cancelImport() { importJob?.cancel() }
     internal fun renderSyncState(value: BackgroundSyncState) {
         syncSection?.render(value)
         tabs["sync"]?.text = text(R.string.ui_727036c7fc2a) + if (value.conflict != null) " •" else ""
@@ -417,7 +418,7 @@ internal class SettingsPage(
                 sourceMessage = text(R.string.settings_source_validating); updateImportState()
                 service.importSource(script)
                 sourceMessage = text(if (player()?.sourceCatalog()?.enabled?.contains(UserSourceLibrary.metadata(script).id) == true) R.string.settings_source_success else R.string.sources_import_disabled); sourceUrl = ""; sourceInput?.text?.clear(); refreshSources()
-            } catch (e: CancellationException) { throw e }
+            } catch (e: CancellationException) { sourceMessage = null; throw e }
             catch (e: Exception) { sourceMessage = activity.getString(R.string.ui_03f6f90cdb7a, e.localizedMessage.orEmpty()) }
             finally { importJob = null; updateImportState() }
         }

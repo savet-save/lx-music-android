@@ -5,7 +5,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** Local script downloads, including redirects and responses without Content-Length. */
@@ -33,7 +32,7 @@ internal class SourceHttpFixture : AutoCloseable {
                     val reader = it.getInputStream().bufferedReader()
                     val path = reader.readLine().split(' ')[1]
                     while (!reader.readLine().isNullOrEmpty()) { }
-                    if (path == "/slow") { started.countDown(); release.await(5, TimeUnit.SECONDS) }
+                    if (path == "/slow") { started.countDown(); release.await() }
                     val body = when (path) {
                         "/empty" -> ""
                         "/html" -> "  <!DOCTYPE html><html>download page</html>"
@@ -54,5 +53,12 @@ internal class SourceHttpFixture : AutoCloseable {
             }
         }
     }
-    override fun close() { release.countDown(); server.close(); sockets.forEach { it.close() }; worker.join(1000) }
+    fun releaseSlowResponse() { release.countDown() }
+
+    override fun close() {
+        server.close()
+        worker.join(1000)
+        sockets.forEach { it.close() }
+        releaseSlowResponse()
+    }
 }
