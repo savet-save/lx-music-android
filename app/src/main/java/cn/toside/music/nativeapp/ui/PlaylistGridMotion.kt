@@ -104,7 +104,9 @@ internal data class GridAnchor(
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
                 val fraction = it.animatedValue as Float
-                val open = ease.getInterpolation(if (entering) fraction else 1f - fraction)
+                val progress = if (entering) fraction else 1f - fraction
+                // Keep a linear component so a short predictive drag visibly scales the page.
+                val open = progress + (ease.getInterpolation(progress) - progress) * .55f
                 val scale = cardScale + (1f - cardScale) * open
                 val closed = 1f - open
                 view.pivotX = pivotX

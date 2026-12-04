@@ -81,7 +81,8 @@ class PageMotionSystemBackTest {
                 edgeGesture(activity, fromRight = !search) {
                     val early = movingFrame(activity, detail)
                     Log.i(TAG, "Enabled drag, first frame: $early")
-                    moveTo(.42f)
+                    moveTo(.68f)
+                    hold()
                     waitFor("the detail to shrink further") {
                         frame(detail).scale < early.scale - .01f
                     }
@@ -101,7 +102,7 @@ class PageMotionSystemBackTest {
 
             edgeGesture(activity, fromRight = search) {
                 Log.i(TAG, "Enabled confirmed drag: ${movingFrame(activity, detail)}")
-                moveTo(.56f)
+                moveTo(.76f)
                 SystemClock.sleep(250)
                 finish(commit = true)
             }
@@ -112,7 +113,7 @@ class PageMotionSystemBackTest {
             setPredictiveBack(activity, enabled = false)
             detail = openDetail(activity, source, gridTag)
             edgeGesture(activity, fromRight = !search) {
-                moveTo(.42f)
+                moveTo(.66f)
                 SystemClock.sleep(350)
                 assertTrue("Turning off the switch must prevent the drag preview", onMain { isRestored(activity, detail) })
                 Log.i(TAG, "Disabled drag left the detail unchanged: ${onMain { frame(detail) }}")
@@ -120,7 +121,7 @@ class PageMotionSystemBackTest {
             }
             waitFor("the detail after cancelling with the switch off") { isRestored(activity, detail) }
             edgeGesture(activity, fromRight = search) {
-                moveTo(.56f)
+                moveTo(.76f)
                 SystemClock.sleep(300)
                 assertTrue("The disabled gesture must wait for release", onMain { isRestored(activity, detail) })
                 finish(commit = true)
@@ -131,7 +132,7 @@ class PageMotionSystemBackTest {
             detail = openDetail(activity, source, gridTag)
             edgeGesture(activity, fromRight = !search) {
                 Log.i(TAG, "Re-enabled drag moved the detail again: ${movingFrame(activity, detail)}")
-                moveTo(.56f)
+                moveTo(.76f)
                 SystemClock.sleep(270)
                 finish(commit = true)
             }
@@ -265,7 +266,8 @@ class PageMotionSystemBackTest {
         val (width, y) = onMain { activity.window.decorView.let { it.width.toFloat() to it.height * .51f } }
         val gesture = EdgeGesture(width, y, fromRight)
         try {
-            gesture.moveTo(.23f)
+            gesture.moveTo(.43f)
+            gesture.hold()
             gesture.check()
         } finally {
             if (!gesture.finished) gesture.finish(commit = false)
@@ -293,6 +295,15 @@ class PageMotionSystemBackTest {
             for (step in 1..12) {
                 SystemClock.sleep(20)
                 distance = start + (end - start) * step / 12
+                inject(down, MotionEvent.ACTION_MOVE, edge + distance * direction, y, sync = false)
+            }
+        }
+
+        fun hold() {
+            // Send a few updates at the plateau so a slow emulator renders its last position.
+            repeat(4) {
+                SystemClock.sleep(65)
+                distance += 1f
                 inject(down, MotionEvent.ACTION_MOVE, edge + distance * direction, y, sync = false)
             }
         }
