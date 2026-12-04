@@ -692,7 +692,8 @@ class SearchPageTest {
                 val host = activity.supportFragmentManager.findFragmentById(R.id.main_nav_host) as NavHostFragment
                 val manager = host.childFragmentManager
                 val dispatcher = activity.onBackPressedDispatcher
-                val event = BackEventCompat(100f, 400f, .4f, BackEventCompat.EDGE_LEFT)
+                val start = BackEventCompat(0f, 400f, 0f, BackEventCompat.EDGE_LEFT)
+                val progress = BackEventCompat(100f, 400f, .4f, BackEventCompat.EDGE_LEFT)
                 instrumentation.runOnMainSync { activity.openSettings() }
                 awaitUi { activity.settingsFragment()?.isResumed == true }
                 val settings = activity.settingsFragment()!!
@@ -700,8 +701,8 @@ class SearchPageTest {
                     val toggle = settings.requireView().findViewWithTag<Switch>("settings-$key")
                     assertTrue(toggle.isChecked)
                     toggle.isChecked = false
-                    dispatcher.dispatchOnBackStarted(event)
-                    dispatcher.dispatchOnBackProgressed(event)
+                    dispatcher.dispatchOnBackStarted(start)
+                    dispatcher.dispatchOnBackProgressed(progress)
                 }
                 instrumentation.waitForIdleSync()
                 instrumentation.runOnMainSync {
@@ -717,10 +718,13 @@ class SearchPageTest {
                     val toggle = activity.settingsFragment()!!.requireView().findViewWithTag<Switch>("settings-$key")
                     assertFalse(toggle.isChecked)
                     toggle.isChecked = true
-                    dispatcher.dispatchOnBackStarted(event)
+                    dispatcher.dispatchOnBackStarted(start)
                 }
                 awaitUi { manager.fragments.any { it is MusicPageFragment && it.view != null } }
-                instrumentation.runOnMainSync { dispatcher.dispatchOnBackCancelled() }
+                instrumentation.runOnMainSync {
+                    dispatcher.dispatchOnBackProgressed(progress)
+                    dispatcher.dispatchOnBackCancelled()
+                }
                 awaitUi { activity.settingsFragment()?.isResumed == true }
             }
         } finally {

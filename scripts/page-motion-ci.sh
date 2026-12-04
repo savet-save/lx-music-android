@@ -8,8 +8,6 @@ runner="$package.test/$package.NativeTestRunner"
 test_class="$package.ui.PageMotionSystemBackTest"
 mkdir -p "$reports"
 
-adb shell wm size 720x1280
-adb shell wm density 320
 adb shell settings put global device_provisioned 1
 adb shell settings put secure user_setup_complete 1
 adb shell settings put secure back_gesture_inset_scale_left 1
@@ -29,7 +27,10 @@ adb shell wm dismiss-keyguard
   adb shell wm size
   adb shell wm density
   adb shell settings list global | grep 'animation_scale'
+  adb shell settings get global animator_duration_scale
   adb shell settings get secure navigation_mode
+  adb shell getprop qemu.hw.mainkeys
+  adb shell dumpsys window displays
   adb shell getevent -lp || true
 } > "$reports/emulator.txt"
 adb install -g app/build/outputs/apk/debug/app-debug.apk
@@ -40,7 +41,7 @@ record_test() {
   local recorder result=0
   adb shell am force-stop "$package"
   adb logcat -c
-  adb shell screenrecord --time-limit 95 --bit-rate 4000000 "$remote" > "$reports/$label-recorder.txt" 2>&1 &
+  adb shell screenrecord --size 720x1600 --time-limit 95 --bit-rate 4000000 "$remote" > "$reports/$label-recorder.txt" 2>&1 &
   recorder=$!
   sleep 2
   adb shell am instrument -w -r -e class "$test_class#$method" -e pageMotionSystemBack true "$runner" \
