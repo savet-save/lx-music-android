@@ -187,7 +187,7 @@ class PlaybackService : Service() {
         preferBilibiliSubtitles = preferences.preferBilibiliSubtitles
         matcher = SongMatcher(applicationContext, scope)
         lyrics = Lyrics(applicationContext)
-        desktopLyrics = DesktopLyrics(this)
+        desktopLyrics = DesktopLyrics(this, ::lyricPlaybackPosition)
         mode = runCatching { PlayMode.valueOf(getSharedPreferences("player", MODE_PRIVATE).getString("mode", null) ?: "LIST_LOOP") }.getOrDefault(PlayMode.LIST_LOOP)
         mutableState.value = mutableState.value.copy(mode = mode, playbackRate = settings.playbackRate, volume = settings.volume)
         userSource = UserSources(applicationContext)
@@ -1137,6 +1137,10 @@ class PlaybackService : Service() {
         if (state.preparing) return state.position
         return try { nativePlayer?.position ?: player?.currentPosition ?: state.position }
         catch (_: IllegalStateException) { state.position }
+    }
+    internal fun lyricPlaybackPosition(): Int {
+        val state = mutableState.value
+        return if (state.playing && !mediaPlayerSeeking) currentPosition(state) else state.position
     }
     private fun updatePosition() {
         val state = mutableState.value

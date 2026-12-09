@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -50,6 +51,7 @@ internal class SettingsActions(
     val importLocal: () -> Unit,
     val sourceActions: (View, UserSourceEntry, () -> Unit) -> Unit,
     val desktopLyrics: () -> Unit,
+    val setDesktopLyricsEnabled: (Boolean) -> Unit = {},
     val syncState: () -> BackgroundSyncState = { BackgroundSyncState() },
     val connectSync: (String, String) -> Unit = { _, _ -> },
     val disconnectSync: () -> Unit = {},
@@ -120,6 +122,9 @@ internal class SettingsPage(
         tabs["sync"]?.text = text(R.string.ui_727036c7fc2a) + if (value.conflict != null) " •" else ""
     }
     internal fun selectCategory(id: String) { if (categories.any { it.first == id }) select(id) }
+    internal fun refreshDesktopLyricEnabled(enabled: Boolean) {
+        content.findViewWithTag<CheckBox>("desktop-lyrics-enabled")?.isChecked = enabled
+    }
     internal fun refreshPlayback() {
         if (current != "playback") return
         if (!scroll.isLayoutRequested) positions[current] = scroll.scrollY
@@ -203,7 +208,9 @@ internal class SettingsPage(
             "basic" -> basic()
             "playback" -> playback()
             "vocal-separation" -> vocalSeparation()
-            "desktop-lyrics" -> content.addView(desktopLyricSettingsContent(activity, choicePopup) { player()?.refreshLyricPreferences() })
+            "desktop-lyrics" -> content.addView(desktopLyricSettingsContent(activity, choicePopup, actions.setDesktopLyricsEnabled) {
+                player()?.refreshLyricPreferences()
+            })
             "list" -> lists()
             "sources" -> sources()
             "theme" -> themes()

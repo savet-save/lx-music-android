@@ -76,16 +76,4 @@ internal object LyricFormats {
         val main = wordTimed.ifEmpty { parse(text("lrc")) }
         return merge(main, parse(text("ytlrc").ifBlank { text("tlyric") }), parse(text("yromalrc").ifBlank { text("romalrc") }))
     }
-    fun highlightedCharacters(line: LyricLine, positionMs: Long): Int {
-        if (positionMs < line.timeMs) return 0
-        if (line.words.isEmpty()) return line.text.length
-        var end = 0
-        for (word in line.words) {
-            if (positionMs < word.startMs) continue
-            val progress = if (word.durationMs <= 0) 1.0 else ((positionMs - word.startMs).toDouble() / word.durationMs).coerceIn(0.0, 1.0)
-            end = maxOf(end, word.start + ((word.end - word.start) * progress).toInt())
-        }
-        // Never cut a UTF-16 surrogate pair while highlighting emoji.
-        return if (end in 1 until line.text.length && line.text[end - 1].isHighSurrogate() && line.text[end].isLowSurrogate()) end - 1 else end
-    }
 }

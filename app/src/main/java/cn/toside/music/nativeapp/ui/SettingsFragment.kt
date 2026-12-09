@@ -58,6 +58,7 @@ class SettingsFragment : PageFragment() {
     internal fun savePageState(): Bundle? = page?.saveState() ?: pageState
     internal fun refreshSources() { page?.refreshSources() }
     internal fun refreshPlayback() { page?.refreshPlayback() }
+    internal fun refreshDesktopLyricEnabled(enabled: Boolean) { page?.refreshDesktopLyricEnabled(enabled) }
     internal fun selectCategory(id: String) { page?.selectCategory(id) }
     internal fun renderSyncState(value: cn.toside.music.nativeapp.sync.BackgroundSyncState) { page?.renderSyncState(value) }
     override fun onStop() { page?.dismissPopups(); super.onStop() }

@@ -1,6 +1,8 @@
 <resources>
     <string name="player_play_mode">播放模式</string>
     <string name="player_hide_lyrics">隱藏歌詞</string>
+    <string name="desktop_lyrics_disable">關閉桌面歌詞</string>
+    <string name="desktop_lyrics_permission_required">請在系統設定中授予懸浮視窗權限</string>
     <string name="player_metadata_title">歌曲名：%1$s</string>
     <string name="player_metadata_artist">藝術家：%1$s</string>
     <string name="player_metadata_album">專輯名：%1$s</string>

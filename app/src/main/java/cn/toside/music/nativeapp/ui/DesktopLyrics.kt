@@ -14,10 +14,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.net.Uri
 import android.provider.Settings
 import android.os.Build
 import android.hardware.input.InputManager
+import android.text.Layout
+import android.text.TextUtils
+import android.text.method.SingleLineTransformationMethod
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -28,7 +30,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 
-internal class DesktopLyricSettings(context: Context, name: String = "desktop-lyrics") {
+internal class DesktopLyricSettings(private val context: Context, name: String = "desktop-lyrics") {
     private val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
     fun bool(key: String, fallback: Boolean = false) = preferences.getBoolean(key, fallback)
     fun int(key: String, fallback: Int) = preferences.getInt(key, fallback)
@@ -37,15 +39,23 @@ internal class DesktopLyricSettings(context: Context, name: String = "desktop-ly
     var enabled: Boolean
         get() = bool("enabled")
         set(value) = set("enabled", value)
+    val hasPermission: Boolean get() = Settings.canDrawOverlays(context)
+    val isActive: Boolean get() = enabled && hasPermission
+
+    fun resetPosition() { preferences.edit().remove("x").putInt("y", 0).apply() }
+
+    companion object {
+        const val DEFAULT_ALIGNMENT = 1
+    }
 }
 
 /** Attached to playback rather than an Activity, so lyric rendering continues after leaving the app. */
-internal class DesktopLyrics(private val context: Context) : AutoCloseable {
+internal class DesktopLyrics(private val context: Context, private val playbackPosition: () -> Int) : AutoCloseable {
     private val settings = DesktopLyricSettings(context)
     private val playerSettings = PlayerSettings(context)
     private val offsets = LyricOffsets(context)
     private val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var view: TextView? = null
+    private var view: LyricTextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var renderedKey = ""
     private var dragging = false
@@ -53,12 +63,14 @@ internal class DesktopLyrics(private val context: Context) : AutoCloseable {
     @SuppressLint("ClickableViewAccessibility")
     fun render(state: PlayerState, lyrics: PlayerLyrics) {
         val song = state.song
-        if (!settings.enabled || song == null || !Settings.canDrawOverlays(context)) { close(); return }
+        if (song == null || !settings.isActive) { close(); return }
         val metrics = context.resources.displayMetrics
         val width = (metrics.widthPixels * settings.int("width", 90).coerceIn(20, 100) / 100).coerceAtLeast(1)
-        val target = view ?: TextView(context).also { label ->
+        val defaultX = (metrics.widthPixels - width) / 2
+        val target = view ?: LyricTextView(context).also { label ->
             view = label; label.contentDescription = context.getString(R.string.ui_37e60fc85ddb)
             label.setPadding(12, 8, 12, 8)
+            label.marqueeRepeatLimit = -1
             label.setOnClickListener { context.startActivity(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("open-player", true)) }
             var startX = 0f; var startY = 0f; var x = 0; var y = 0; var moved = false
@@ -84,11 +96,12 @@ internal class DesktopLyrics(private val context: Context) : AutoCloseable {
             }
         }
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
             (if (settings.bool("locked")) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0)
         val layout = params ?: WindowManager.LayoutParams(width, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = settings.int("x", 0); y = settings.int("y", metrics.heightPixels / 3)
+                gravity = Gravity.TOP or Gravity.LEFT
+                x = settings.int("x", defaultX); y = settings.int("y", metrics.heightPixels / 3)
             }
         layout.width = width; layout.flags = flags
         val opacity = settings.int("opacity", 100).coerceIn(10, 100) / 100f
@@ -96,52 +109,86 @@ internal class DesktopLyrics(private val context: Context) : AutoCloseable {
         layout.alpha = if (settings.bool("locked") && Build.VERSION.SDK_INT >= 31)
             minOf(opacity, context.getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: 0.8f) else opacity
         if (!dragging) {
-            layout.x = settings.int("x", layout.x).coerceIn(0, (metrics.widthPixels - width).coerceAtLeast(0))
+            layout.x = settings.int("x", defaultX).coerceIn(0, (metrics.widthPixels - width).coerceAtLeast(0))
             layout.y = settings.int("y", layout.y).coerceIn(0, (metrics.heightPixels - target.height.coerceAtLeast(48)).coerceAtLeast(0))
         }
         target.textSize = settings.int("font", 18).coerceIn(10, 40).toFloat()
-        target.alpha = 1f
-        target.maxLines = if (settings.bool("single")) 1 else settings.int("lines", 5).coerceIn(1, 10)
-        target.gravity = when (settings.int("align", 0)) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START } or
-            when (settings.int("vertical", 0)) { 1 -> Gravity.CENTER_VERTICAL; 2 -> Gravity.BOTTOM; else -> Gravity.TOP }
+        val single = settings.bool("single")
+        if (single != (target.ellipsize == TextUtils.TruncateAt.MARQUEE)) {
+            target.setSingleLine(single)
+            target.isSelected = single
+            target.ellipsize = if (single) TextUtils.TruncateAt.MARQUEE else null
+        }
+        val maxLines = if (single) 1 else settings.int("lines", 5).coerceIn(1, 10)
+        if (target.maxLines != maxLines) target.maxLines = maxLines
         target.setShadowLayer(3f, 1f, 1f, settings.int("shadow", Color.BLACK))
         val unplayed = settings.int("unplayed", Color.WHITE); val played = settings.int("played", Color.rgb(7, 197, 86))
         target.setTextColor(played)
-        val position = LyricTiming.lyricPosition(state.position.toLong(), offsets.get(song))
+        val offset = offsets.get(song)
+        val position = LyricTiming.lyricPosition(state.position.toLong(), offset)
         val index = LrcParser.indexAt(lyrics.lines, position)
         val line = lyrics.lines.getOrNull(index)
         val key = "${lyrics.key}:$index"
-        target.text = if (line == null || lyrics.key != "${song.source}:${song.id}") "${song.title} · ${song.artist}" else
-            LyricRendering.styled(line, playerSettings, true, position, unplayed, played)
-        if (key != renderedKey && settings.bool("animation", true)) { target.alpha = 0.4f; target.animate().alpha(1f).setDuration(180).start() }
+        val lineChanged = key != renderedKey
+        if (line == null || lyrics.key != "${song.source}:${song.id}") {
+            target.showPlain("${song.title} · ${song.artist}", restart = lineChanged)
+        } else {
+            val livePosition = if (state.playing && !state.preparing) {
+                { LyricTiming.lyricPosition(playbackPosition().toLong(), offset) }
+            } else null
+            target.showTimed(line, playerSettings, position, unplayed, played, livePosition, restart = lineChanged)
+        }
+        val horizontal = when (settings.int("align", DesktopLyricSettings.DEFAULT_ALIGNMENT)) {
+            0 -> Gravity.LEFT
+            2 -> Gravity.RIGHT
+            else -> Gravity.CENTER_HORIZONTAL
+        }
+        // Start overflowing text at its leading edge, whichever alignment is used for shorter lines.
+        val overflowing = single && Layout.getDesiredWidth(
+            SingleLineTransformationMethod.getInstance().getTransformation(target.text, target), target.paint
+        ) > width - target.compoundPaddingLeft - target.compoundPaddingRight
+        target.gravity = (if (overflowing) Gravity.START else horizontal) or
+            when (settings.int("vertical", 0)) { 1 -> Gravity.CENTER_VERTICAL; 2 -> Gravity.BOTTOM; else -> Gravity.TOP }
+        if (lineChanged && settings.bool("animation", true)) { target.alpha = 0.4f; target.animate().alpha(1f).setDuration(180).start() }
         renderedKey = key
         try {
             if (params == null) { manager.addView(target, layout); params = layout } else manager.updateViewLayout(target, layout)
         } catch (_: RuntimeException) { close() }
     }
+
     override fun close() {
         view?.let { label -> label.animate().cancel(); runCatching { manager.removeView(label) } }
         view = null; params = null; renderedKey = ""; dragging = false
     }
 }
 
-internal fun desktopLyricSettingsContent(activity: Activity, popup: PlatformPopup, refresh: () -> Unit): View {
+internal fun desktopLyricSettingsContent(
+    activity: Activity,
+    popup: PlatformPopup,
+    setEnabled: (Boolean) -> Unit,
+    refresh: () -> Unit,
+): View {
     val settings = DesktopLyricSettings(activity)
     val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 12, 24, 12) }
+    content.addView(CheckBox(activity).apply {
+        tag = "desktop-lyrics-enabled"
+        text = activity.getString(R.string.ui_fbd649d1c94d)
+        isChecked = settings.isActive
+        setOnClickListener {
+            setEnabled(isChecked)
+            isChecked = settings.isActive
+        }
+    })
     fun toggle(label: String, key: String, fallback: Boolean = false) {
         content.addView(CheckBox(activity).apply {
             text = label; contentDescription = label; isChecked = settings.bool(key, fallback)
             setOnCheckedChangeListener { _, value ->
                 settings.set(key, value)
-                if (key == "enabled" && value && !Settings.canDrawOverlays(activity)) {
-                    try { activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))) }
-                    catch (_: RuntimeException) { settings.enabled = false; isChecked = false }
-                }
                 refresh()
             }
         })
     }
-    toggle(activity.getString(R.string.ui_fbd649d1c94d), "enabled"); toggle(activity.getString(R.string.ui_6de595beb4c0), "locked")
+    toggle(activity.getString(R.string.ui_6de595beb4c0), "locked")
     if (Build.VERSION.SDK_INT >= 31) content.addView(TextView(activity).apply { text = activity.getString(R.string.ui_ad6fb7bbb54d) })
     toggle(activity.getString(R.string.ui_1c3ff44df48b), "single"); toggle(activity.getString(R.string.ui_7459e7da0ad4), "animation", true)
     fun slider(title: String, key: String, min: Int, max: Int, fallback: Int) {
@@ -171,7 +218,12 @@ internal fun desktopLyricSettingsContent(activity: Activity, popup: PlatformPopu
             }
         })
     }
-    choices(activity.getString(R.string.ui_d1b14abbc00a), "align", arrayOf(activity.getString(R.string.ui_e2e0c454e5d5), activity.getString(R.string.ui_a567bdaa1136), activity.getString(R.string.ui_14ab1f2bce0a)), intArrayOf(0, 1, 2))
+    choices(
+        activity.getString(R.string.ui_d1b14abbc00a), "align",
+        arrayOf(activity.getString(R.string.ui_4cc3885c182e), activity.getString(R.string.ui_2bd74486069f),
+            activity.getString(R.string.ui_331c711e0660)),
+        intArrayOf(DesktopLyricSettings.DEFAULT_ALIGNMENT, 0, 2),
+    )
     choices(activity.getString(R.string.ui_128f6e763147), "vertical", arrayOf(activity.getString(R.string.ui_6f2a4a02e60e), activity.getString(R.string.ui_4cc3885c182e), activity.getString(R.string.ui_3f049887991b)), intArrayOf(0, 1, 2))
     val labels = arrayOf(activity.getString(R.string.ui_f56e7eff58bf), activity.getString(R.string.ui_30c83dc25b12), activity.getString(R.string.ui_67035e6b7f82), activity.getString(R.string.ui_789f61dbfcc7), activity.getString(R.string.ui_ed7d2c54184b), activity.getString(R.string.ui_d451c07d739b))
     val colors = intArrayOf(Color.WHITE, Color.rgb(7, 197, 86), Color.CYAN, Color.RED, Color.BLACK, Color.YELLOW)
@@ -179,7 +231,7 @@ internal fun desktopLyricSettingsContent(activity: Activity, popup: PlatformPopu
     content.addView(TextView(activity).apply { text = activity.getString(R.string.ui_d874760c91f0) })
     content.addView(Button(activity).apply {
         text = activity.getString(R.string.ui_8143c43db805)
-        setOnClickListener { settings.set("x", 0); settings.set("y", 0); refresh() }
+        setOnClickListener { settings.resetPosition(); refresh() }
     })
     return content
 }
