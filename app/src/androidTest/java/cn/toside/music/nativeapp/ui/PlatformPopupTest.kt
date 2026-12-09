@@ -264,12 +264,17 @@ class PlatformPopupTest {
 
             // An ID without a recognizable provider uses the same anchored platform menu.
             main { activity.openPlaylistLink() }
+            awaitLayout(::playlistLinkPanel)
             await("playlist ID dialog input focus") { playlistLinkPanel()?.rootView?.hasWindowFocus() == true }
             main {
                 val panel = requireNotNull(playlistLinkPanel())
                 val input = panel.findViewWithTag<EditText>("playlist-link-input")
                 val next = panel.findViewWithTag<View>("playlist-link-next")
-                assertTrue(visibleWindow(activity.window.decorView).contains(bounds(panel)))
+                // The modal owns its window. The Activity is artificially resized in this test.
+                val dialogFrame = visibleWindow(panel)
+                val panelBounds = bounds(panel)
+                assertTrue("Dialog $panelBounds must fit in its visible frame $dialogFrame", dialogFrame.contains(panelBounds))
+                assertTrue("The action must fit inside the dialog", panelBounds.contains(bounds(next)))
                 assertFalse(next.isEnabled)
                 input.setText("   ")
                 assertFalse(next.isEnabled)
