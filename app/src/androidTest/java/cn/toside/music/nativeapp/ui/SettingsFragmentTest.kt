@@ -1,5 +1,6 @@
 package cn.toside.music.nativeapp.ui
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -283,6 +284,55 @@ class SettingsFragmentTest {
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             preferences.edit().apply { if (previous == null) remove(key) else putBoolean(key, previous) }.commit()
+        }
+    }
+
+    @Test fun meteredDownloadConfirmationDefaultsOnAndControlsSongsAndUpdates() {
+        val context = instrumentation.targetContext
+        val preferenceStore = context.getSharedPreferences("app-settings", 0)
+        val key = AppPreferences.CONFIRM_METERED_DOWNLOADS
+        val previous = preferenceStore.all[key] as? Boolean
+        preferenceStore.edit().remove(key).commit()
+        val activity = start()
+        try {
+            val preferences = AppPreferences(activity)
+            val release = NativeRelease("99.0.0", "", "")
+            val prompts: List<((Boolean) -> Unit) -> AlertDialog> = listOf(
+                { start -> showMusicDownloadMeteredDialog(activity, start) },
+                { start -> showUpdateMeteredDialog(activity, release, start) },
+            )
+            instrumentation.runOnMainSync { activity.openSettings("basic") }
+            val fragment = settings(activity)
+            instrumentation.runOnMainSync {
+                val toggle = fragment.requireView().findViewWithTag<Switch>("settings-$key")
+                assertTrue(toggle.isChecked)
+                for (prompt in prompts) {
+                    val dialog = startDownloadWithMeteredConfirmation(preferences, metered = true, confirm = prompt) {
+                        fail("Metered downloads should wait for the user's choice")
+                    }
+                    assertTrue(requireNotNull(dialog).isShowing)
+                    dialog.dismiss()
+                }
+                val choices = mutableListOf<Boolean>()
+                assertNull(startDownloadWithMeteredConfirmation(preferences, metered = false, confirm = prompts.first()) {
+                    choices.add(it)
+                })
+                assertEquals(listOf(false), choices)
+                toggle.performClick()
+                assertFalse(preferences.confirmMeteredDownloads)
+                fragment.selectCategory("theme")
+                fragment.selectCategory("basic")
+                assertFalse(fragment.requireView().findViewWithTag<Switch>("settings-$key").isChecked)
+                for (prompt in prompts) {
+                    assertNull(startDownloadWithMeteredConfirmation(preferences, metered = true, confirm = prompt) {
+                        choices.add(it)
+                    })
+                }
+                assertEquals(listOf(false, true, true), choices)
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            preferenceStore.edit().apply { if (previous == null) remove(key) else putBoolean(key, previous) }.commit()
         }
     }
 

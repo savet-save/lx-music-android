@@ -2879,14 +2879,9 @@ class MainActivity : FragmentActivity() {
             }
             return
         }
-        if (onMeteredNetwork()) {
-            showMusicDownloadMeteredDialog(this) { allowMetered -> queueDownload(request, allowMetered) }
-        } else queueDownload(request, allowMetered = false)
-    }
-
-    private fun onMeteredNetwork(): Boolean {
-        val network = getSystemService(android.net.ConnectivityManager::class.java) ?: return false
-        return network.activeNetwork != null && network.isActiveNetworkMetered
+        startDownloadWithMeteredConfirmation(preferences, onMeteredNetwork(),
+            confirm = { showMusicDownloadMeteredDialog(this, it) }
+        ) { allowMetered -> queueDownload(request, allowMetered) }
     }
 
     private fun queueDownload(request: DownloadRequest, allowMetered: Boolean) {

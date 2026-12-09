@@ -3,9 +3,11 @@ package cn.toside.music.nativeapp.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.ConnectivityManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -19,6 +21,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils.blendARGB
 import cn.toside.music.nativeapp.R
+import cn.toside.music.nativeapp.data.AppPreferences
 import cn.toside.music.nativeapp.data.Song
 import cn.toside.music.nativeapp.data.DownloadProbe
 import kotlinx.coroutines.CancellationException
@@ -41,6 +44,23 @@ internal fun downloadQualityLabel(code: String): String = when (code) {
     "flac24bit" -> "24-bit FLAC"
     "flac" -> "FLAC"
     else -> if (code.startsWith("aac-")) "AAC / M4A" else code.uppercase(Locale.ROOT)
+}
+
+internal fun Context.onMeteredNetwork(): Boolean {
+    val network = getSystemService(ConnectivityManager::class.java) ?: return false
+    return network.activeNetwork != null && network.isActiveNetworkMetered
+}
+
+internal fun startDownloadWithMeteredConfirmation(
+    preferences: AppPreferences,
+    metered: Boolean,
+    confirm: ((Boolean) -> Unit) -> AlertDialog,
+    start: (Boolean) -> Unit,
+): AlertDialog? {
+    val requireConfirmation = preferences.confirmMeteredDownloads
+    if (requireConfirmation && metered) return confirm(start)
+    start(!requireConfirmation)
+    return null
 }
 
 internal fun showMusicDownloadMeteredDialog(activity: Activity, start: (Boolean) -> Unit): AlertDialog =

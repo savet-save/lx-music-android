@@ -197,13 +197,10 @@ internal class AboutPage(
     }
     private fun begin(release: NativeRelease) {
         if (busy || networkDialog != null) return
-        val network = activity.getSystemService(ConnectivityManager::class.java)!!
-        if (network.activeNetwork == null || !network.isActiveNetworkMetered) {
-            startDownload(release, allowMetered = false)
-            return
-        }
-        networkDialog = showUpdateMeteredDialog(activity, release) { allowMetered -> startDownload(release, allowMetered) }
-            .apply { setOnDismissListener { networkDialog = null } }
+        networkDialog = startDownloadWithMeteredConfirmation(preferences, activity.onMeteredNetwork(),
+            confirm = { showUpdateMeteredDialog(activity, release, it) }
+        ) { allowMetered -> startDownload(release, allowMetered) }
+            ?.apply { setOnDismissListener { networkDialog = null } }
     }
     private fun startDownload(release: NativeRelease, allowMetered: Boolean) = transfer {
         withContext(Dispatchers.IO) { updates.start(release, allowMetered) }
