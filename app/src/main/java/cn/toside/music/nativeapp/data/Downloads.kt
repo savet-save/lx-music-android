@@ -215,15 +215,13 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
                 throw IllegalStateException(e.message, e)
             }
             failure = DownloadStatus.FAILED
-            val started = withContext(Dispatchers.IO) {
+            return withContext(Dispatchers.IO) {
                 synchronized(lock) {
                     val current = read(record.key) ?: return@synchronized false
                     write(current.withAddress(address).copy(internal = true, allowMetered = true))
                     true
                 }
             }
-            if (started) MusicDownloadJob.schedule(context, allowMetered = true)
-            return started
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             withContext(Dispatchers.IO) {
@@ -234,18 +232,26 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
             }
             throw e
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { synchronized(lock) { resolving.remove(record.key) } }
+            withContext(NonCancellable + Dispatchers.IO) {
+                val needsTransfer = synchronized(lock) {
+                    resolving.remove(record.key)
+                    read(record.key)?.let { it.internal && it.address != null && it.failure == null } == true
+                }
+                // The worker filters out tasks that are still resolving and may start as soon as it is scheduled.
+                if (needsTransfer) MusicDownloadJob.schedule(context, allowMetered = true)
+            }
             if (ordered) scheduleFallback(context)
             if (record.quality == "mp3") scheduleConversion(context)
         }
     }
 
-    internal suspend fun pendingSourceRetries(): List<String> = withContext(Dispatchers.IO) {
+    internal suspend fun pendingLegacySourceRetries(): List<String> = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            val records = history.all.keys.mapNotNull(::read).filter { it.ordered && !it.exhausted && it.key !in resolving && it.localBytes == 0L }
+            val records = history.all.keys.mapNotNull(::read).filter {
+                !it.internal && it.ordered && !it.exhausted && it.key !in resolving && it.localBytes == 0L
+            }
             val transfers = transfers(records.mapNotNull { it.systemId }.toSet())
             records.filter { record ->
-                if (record.internal) return@filter !record.resolveInJob && record.failure == DownloadStatus.FAILED
                 val transfer = find(record, transfers)
                 transfer?.status == DownloadStatus.FAILED || transfer == null && record.systemId == null && record.failure == null
             }.map { it.key }
@@ -425,6 +431,7 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
                 }
                 val status = when {
                     record.localUri != null && record.localBytes > 0 -> DownloadStatus.COMPLETE
+                    progress != null && record.failure != null -> DownloadStatus.RUNNING
                     record.internal && record.failure != null -> record.failure
                     record.quality == "mp3" && record.failure != null -> record.failure
                     record.conversionInput != null -> DownloadStatus.CONVERTING

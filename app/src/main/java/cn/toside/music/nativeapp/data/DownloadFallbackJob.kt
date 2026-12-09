@@ -29,7 +29,7 @@ class DownloadFallbackJob : JobService() {
                 val matcher = SongMatcher(applicationContext, scope)
                 val resolver = SourceAudioResolver(sources, matcher::find, AppPreferences(applicationContext).bool("player.autoSwitchSource", true))
                 val downloads = Downloads(applicationContext, scheduleFallback = {})
-                for (key in downloads.pendingSourceRetries()) {
+                for (key in downloads.pendingLegacySourceRetries()) {
                     try { downloads.retryNextSource(key) { song, quality, excluded -> resolver.resolve(song, quality, excluded) } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* This task is exhausted; continue independent tasks. */ }

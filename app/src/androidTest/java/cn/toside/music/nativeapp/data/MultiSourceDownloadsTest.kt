@@ -17,7 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,15 +37,19 @@ class MultiSourceDownloadsTest {
         try { test(context, downloads, song) }
         finally { downloads.list().filter { it.song == song }.forEach { downloads.remove(it) } }
     }
-    private suspend fun waitFor(downloads: Downloads, key: String, desired: DownloadStatus): DownloadTask = withTimeout(90_000) {
+    private suspend fun waitFor(downloads: Downloads, key: String, desired: DownloadStatus): DownloadTask {
         val scheduler = DownloadTestScheduler()
-        while (true) {
-            val task = downloads.list().single { it.key == key }
-            if (task.status == desired) return@withTimeout task
-            if (task.status == DownloadStatus.QUEUED) scheduler.runIfEligible()
-            delay(200)
+        val completed = withTimeoutOrNull(90_000) {
+            var task = downloads.list().single { it.key == key }
+            while (task.status != desired) {
+                if (task.status == DownloadStatus.QUEUED) scheduler.runIfEligible()
+                delay(200)
+                task = downloads.list().single { it.key == key }
+            }
+            task
         }
-        error("unreachable")
+        return completed ?: error("Expected $desired, last task: " +
+            downloads.list().firstOrNull { it.key == key } + "; scheduler: " + scheduler.diagnostics)
     }
     @Test fun interruptedTransferUsesNextSourceAfterHistoryReloadAndKeepsQuality() = runBlocking {
         isolated { context, downloads, song -> MultiSourceAudioServer().use { server ->
@@ -59,14 +63,14 @@ class MultiSourceDownloadsTest {
             val key = downloads.list().single { it.song == song }.key
             waitFor(downloads, key, DownloadStatus.FAILED)
             val restored = Downloads(context, {}, {})
-            assertEquals(listOf(key), restored.pendingSourceRetries())
+            assertTrue(restored.pendingLegacySourceRetries().isEmpty())
             assertTrue(restored.retryNextSource(key, resolve))
             val task = waitFor(restored, key, DownloadStatus.COMPLETE)
             assertEquals(listOf("320k", "320k"), qualities)
             assertEquals(2, task.sourceAttempts); assertEquals("Second", task.sourceName)
             val bytes = context.contentResolver.openInputStream(task.localUri!!)!!.use { it.readBytes() }
             assertArrayEquals(server.bytes, bytes)
-            assertTrue(restored.pendingSourceRetries().isEmpty())
+            assertTrue(restored.pendingLegacySourceRetries().isEmpty())
         } }
     }
     @Test fun allFailedTransfersStopAfterEachSourceAndManualRetryStartsFresh() = runBlocking {
@@ -84,7 +88,7 @@ class MultiSourceDownloadsTest {
                 if (index < 2) assertTrue(downloads.retryNextSource(key, resolve))
             }
             try { downloads.retryNextSource(key, resolve); fail("All sources exhausted") } catch (_: SourceResolutionException) { }
-            assertTrue(downloads.pendingSourceRetries().isEmpty())
+            assertTrue(downloads.pendingLegacySourceRetries().isEmpty())
             assertEquals(DownloadStatus.LINK_FAILED, downloads.list().single { it.key == key }.status)
             var fresh = false
             try {
@@ -113,7 +117,7 @@ class MultiSourceDownloadsTest {
             downloads.remove(downloads.list().single { it.key == key })
             release.complete(Unit)
             assertFalse(retry.await())
-            assertTrue(downloads.pendingSourceRetries().isEmpty())
+            assertTrue(downloads.pendingLegacySourceRetries().isEmpty())
             assertFalse(downloads.list().any { it.key == key })
         } }
     }
@@ -143,7 +147,7 @@ class MultiSourceDownloadsTest {
             assertTrue(task.sourceName!!.startsWith("good-background"))
             assertTrue(server.requests.any { it.startsWith("/bad-background") })
             assertTrue(server.requests.any { it.startsWith("/good-background") })
-            assertTrue(downloads.pendingSourceRetries().isEmpty())
+            assertTrue(downloads.pendingLegacySourceRetries().isEmpty())
         } } finally {
             downloads.list().filter { it.song == song }.forEach { downloads.remove(it) }
             added.forEach { sources.remove(it) }
