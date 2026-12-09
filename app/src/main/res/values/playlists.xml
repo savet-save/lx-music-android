@@ -9,6 +9,7 @@
     <string name="playlist_close_picker">关闭歌单列表</string>
     <string name="playlist_switch">切换歌单</string>
     <string name="playlist_open">打开</string>
+    <string name="playlist_link_source_hint">输入歌单编号后，在下一步选择音源。</string>
     <string name="playlist_category">歌单分类</string>
     <string name="playlist_retry">重试</string>
     <string name="playlist_empty">暂无歌单</string>

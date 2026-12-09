@@ -12,6 +12,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import android.widget.FrameLayout
+import androidx.core.graphics.ColorUtils
 import cn.toside.music.nativeapp.R
 
 /** Use the current window, so split screen and freeform windows behave like smaller devices. */
@@ -56,6 +57,8 @@ internal class LxStyles(private val context: Context, private val palette: UiPal
     fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
     val selected get() = blend(palette.surface, palette.primary, if (palette.theme.dark) .22f else .10f)
     val panel get() = blend(palette.surface, palette.primary, if (palette.theme.dark) .06f else .025f)
+    val actionColor get() = if (ColorUtils.calculateContrast(palette.primary, palette.surface) >= 4.5) palette.primary
+        else ColorUtils.blendARGB(palette.primary, palette.foreground, .60f)
 
     fun shape(color: Int, radius: Int = 6, border: Int? = null) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()

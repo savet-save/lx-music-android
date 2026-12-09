@@ -9,6 +9,7 @@
     <string name="playlist_close_picker">Close playlist picker</string>
     <string name="playlist_switch">Switch playlist</string>
     <string name="playlist_open">Open</string>
+    <string name="playlist_link_source_hint">Using a playlist ID? Choose its music service in the next step.</string>
     <string name="playlist_category">Playlist categories</string>
     <string name="playlist_retry">Retry</string>
     <string name="playlist_empty">No playlists</string>

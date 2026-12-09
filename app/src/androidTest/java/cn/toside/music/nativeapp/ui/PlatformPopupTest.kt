@@ -47,6 +47,8 @@ class PlatformPopupTest {
     private fun invoke(activity: MainActivity, name: String) = MainActivity::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(activity)
     private fun descendants(view: View): List<View> = listOf(view) + if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
     private fun menu() = WindowInspector.getGlobalWindowViews().flatMap(::descendants).filterIsInstance<ListView>().firstOrNull { it.tag == "platform-menu" && it.isShown }
+    private fun playlistLinkPanel() = WindowInspector.getGlobalWindowViews()
+        .firstNotNullOfOrNull { it.findViewWithTag<View>("playlist-link-dialog")?.takeIf(View::isShown) }
     private fun navigationActions() = WindowInspector.getGlobalWindowViews().flatMap(::descendants).filterIsInstance<ListView>()
         .firstOrNull { it.tag == "app-choice-menu" && it.isShown }
     private fun bounds(view: View) = Rect().also { rect -> val p = IntArray(2).also(view::getLocationOnScreen); rect.set(p[0], p[1], p[0] + view.width, p[1] + view.height) }
@@ -101,12 +103,16 @@ class PlatformPopupTest {
         val position = list.getPositionForView(row)
         list.performItemClick(row, position, list.adapter.getItemId(position))
     }
-    private fun capture(activity: MainActivity, name: String, popup: ListView? = menu()) {
+    private fun capture(activity: MainActivity, name: String, popup: View? = menu()) {
         if (InstrumentationRegistry.getArguments().getString("popupScreenshots") != "true") return
         val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap); root.draw(canvas)
         popup?.rootView?.let { popupRoot ->
+            val params = popupRoot.layoutParams as? WindowManager.LayoutParams
+            if (params != null && params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) {
+                canvas.drawColor((params.dimAmount * 255).toInt() shl 24)
+            }
             val origin = bounds(root); val position = bounds(popupRoot)
             canvas.save(); canvas.translate((position.left - origin.left).toFloat(), (position.top - origin.top).toFloat()); popupRoot.draw(canvas); canvas.restore()
         }
@@ -258,11 +264,19 @@ class PlatformPopupTest {
 
             // An ID without a recognizable provider uses the same anchored platform menu.
             main { activity.openPlaylistLink() }
-            await("playlist ID dialog input focus") { WindowInspector.getGlobalWindowViews().any { it.findViewById<View>(android.R.id.button1) != null && it.hasWindowFocus() } }
+            await("playlist ID dialog input focus") { playlistLinkPanel()?.rootView?.hasWindowFocus() == true }
             main {
-                val dialog = WindowInspector.getGlobalWindowViews().first { it.findViewById<View>(android.R.id.button1) != null }
-                descendants(dialog).filterIsInstance<EditText>().first().setText("12345")
-                dialog.findViewById<View>(android.R.id.button1).performClick()
+                val panel = requireNotNull(playlistLinkPanel())
+                val input = panel.findViewWithTag<EditText>("playlist-link-input")
+                val next = panel.findViewWithTag<View>("playlist-link-next")
+                assertTrue(visibleWindow(activity.window.decorView).contains(bounds(panel)))
+                assertFalse(next.isEnabled)
+                input.setText("   ")
+                assertFalse(next.isEnabled)
+                input.setText("12345")
+                assertTrue(next.isEnabled)
+                capture(activity, "open-playlist-link", panel)
+                next.performClick()
             }
             await { menu()?.childCount == 5 }
             dismissWithBack(activity)
@@ -302,6 +316,43 @@ class PlatformPopupTest {
             main { activity.chartsFragment()!!.requireView().findViewWithTag<View>("charts-source").performClick() }
             await { menu()?.childCount == 5 }; main { choose("kg") }; await { activity.chartsFragment()?.model?.state?.value?.board?.source == "kg" && chartRequests.get() == 2 }
         } finally { main { activity.finish() } }
+    }
+
+    @Test fun sharedPlaylistTextRemainsEditableInTheThemedDialog() {
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("app-settings", 0)
+        val previousTheme = preferences.getString("theme.id", null)
+        val previousAutoTheme = preferences.all["common.isAutoTheme"] as? Boolean
+        val sharedText = "分享歌单\nhttps://music.163.com/playlist?id=12345"
+        var activity: MainActivity? = null
+        try {
+            preferences.edit().putBoolean("common.isAutoTheme", false).putString("theme.id", "black").commit()
+            val current = instrumentation.startActivitySync(Intent(Intent.ACTION_SEND).setClass(context, MainActivity::class.java)
+                .setType("text/plain").putExtra(Intent.EXTRA_TEXT, sharedText).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            activity = current
+            await("shared playlist dialog") { playlistLinkPanel()?.rootView?.hasWindowFocus() == true }
+            main {
+                val panel = requireNotNull(playlistLinkPanel())
+                val input = panel.findViewWithTag<EditText>("playlist-link-input")
+                val next = panel.findViewWithTag<TextView>("playlist-link-next")
+                val palette = UiPalette(current, NativeThemes(current).active())
+                assertTrue(palette.theme.dark)
+                assertEquals(palette.foreground, input.currentTextColor)
+                assertEquals(palette.surface, next.currentTextColor)
+                assertEquals(sharedText, input.text.toString())
+                assertTrue(next.isEnabled)
+                panel.findViewWithTag<View>("playlist-link-cancel").performClick()
+            }
+            await { playlistLinkPanel() == null }
+            awaitHostFocus(current)
+            assertEquals(R.id.music_page, current.navigationController().currentDestination?.id)
+        } finally {
+            main { activity?.finish() }
+            preferences.edit().apply {
+                if (previousTheme == null) remove("theme.id") else putString("theme.id", previousTheme)
+                if (previousAutoTheme == null) remove("common.isAutoTheme") else putBoolean("common.isAutoTheme", previousAutoTheme)
+            }.commit()
+        }
     }
 
     @Test fun partiallyClippedAnchorsKeepMenusInsideBothWindowEdges() {

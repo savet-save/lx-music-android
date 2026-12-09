@@ -120,8 +120,7 @@ internal class AboutPage(
     private val preferences = AppPreferences(activity)
     private val updates = NativeUpdates(activity)
     @Suppress("DEPRECATION") private val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
-    private val actionColor = if (ColorUtils.calculateContrast(palette.primary, palette.surface) >= 4.5) palette.primary
-        else ColorUtils.blendARGB(palette.primary, palette.foreground, .60f)
+    private val actionColor = styles.actionColor
     private var available: NativeRelease? = null
     private var notesRelease: NativeRelease? = null
     private var transferSnapshot: TransferSnapshot? = null
