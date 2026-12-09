@@ -145,6 +145,40 @@ class PlaylistBrowserTest {
         } finally { main { store.clear() } }
     }
 
+    @Test fun neteaseShowsOnlyHotWhileOtherSourcesKeepTheirSorts() {
+        val activity = start()
+        val requests = CopyOnWriteArrayList<PlaylistBrowseQuery>()
+        try {
+            main {
+                activity.playlistBrowserRepository = object : PlaylistBrowserRepository {
+                    override suspend fun categories(source: String) = emptyList<OnlineTagGroup>()
+                    override suspend fun page(query: PlaylistBrowseQuery, page: Int): List<OnlinePlaylist> {
+                        requests += query
+                        return fixtureItems(query)
+                    }
+                }
+                invoke(activity, "showOnlinePlaylists")
+            }
+            await { browser(activity)?.isResumed == true }
+            val fragment = browser(activity)!!
+            val view = fragment.requireView()
+            await { view.findViewWithTag<View>("playlist-order-new")?.isSelected == true }
+            main { fragment.model.select(PlaylistBrowseQuery(source = "wy", category = "华语", order = "new")) }
+            await { requests.lastOrNull()?.source == "wy" && view.findViewWithTag<View>("playlist-order-hot")?.isSelected == true }
+            main {
+                assertNull(view.findViewWithTag<View>("playlist-order-new"))
+                assertEquals("hot", requests.last().order)
+                assertEquals("华语", requests.last().category)
+                fragment.model.select(PlaylistBrowseQuery(source = "tx"))
+            }
+            await { requests.lastOrNull()?.source == "tx" && view.findViewWithTag<View>("playlist-order-new")?.isSelected == true }
+            main {
+                assertNotNull(view.findViewWithTag<View>("playlist-order-hot"))
+                assertNotNull(view.findViewWithTag<View>("playlist-order-recommend"))
+            }
+        } finally { main { activity.finish() } }
+    }
+
     @Test fun gridSortingNavigationBackAndRotationKeepTheBrowsingState() {
         var activity = start()
         val requests = CopyOnWriteArrayList<PlaylistBrowseQuery>()

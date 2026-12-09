@@ -9,7 +9,7 @@ internal fun playlistCover(vararg candidates: String?): String = candidates.asSe
 
 internal data class PlaylistBrowseQuery(val source: String = "kw", val category: String = "全部", val categoryName: String = "", val order: String = "new") {
     fun orders(): List<String> = when {
-        source == "wy" -> listOf("new", "hot")
+        source == "wy" -> listOf("hot")
         category != "全部" -> listOf("recommend")
         source == "kw" -> listOf("new", "hot")
         source == "tx" -> listOf("new", "hot", "recommend")
