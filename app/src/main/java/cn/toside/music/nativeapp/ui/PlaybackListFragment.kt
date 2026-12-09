@@ -46,6 +46,7 @@ class PlaybackListFragment : Fragment() {
         val content = view as ListPage
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { host.songStorage.collect { content.refreshBadges() } }
                 when (page) {
                     Page.QUEUE -> host.playbackService.collectLatest { player ->
                         player?.queueState?.distinctUntilChanged { previous, next ->
@@ -226,6 +227,8 @@ class PlaybackListFragment : Fragment() {
             state.putInt(TOP, scroll.second)
         }
 
+        fun refreshBadges() = songAdapter.notifyDataSetChanged()
+
         private inner class SongAdapter : BaseAdapter() {
             var songs = emptyList<Song>()
             var current = -1
@@ -242,6 +245,7 @@ class PlaybackListFragment : Fragment() {
             private val number = if (isQueue) styles.label("", 13f, palette.muted).apply { gravity = Gravity.CENTER } else null
             private val name = styles.label("", 15f)
             private val artist = styles.label("", 13f, palette.muted)
+            private val badge = SongStorageBadge(context, palette)
             private val more: TextView? = if (isQueue) styles.icon(59667, getString(R.string.ui_507e04d42f14), 16f) { openActions() }.apply {
                 tag = "playback-queue-row-menu"
                 isFocusable = false
@@ -258,6 +262,7 @@ class PlaybackListFragment : Fragment() {
                     addView(name, LayoutParams(-1, -2))
                     addView(artist, LayoutParams(-1, -2))
                 }, LayoutParams(0, -2, 1f))
+                addView(badge, LayoutParams(styles.dp(24), styles.dp(24)))
                 more?.let { addView(it, LayoutParams(styles.dp(48), styles.dp(48))) }
                 palette.textStyle(this)
             }
@@ -269,6 +274,7 @@ class PlaybackListFragment : Fragment() {
                 number?.text = numberFormat.format(index + 1L)
                 number?.setTextColor(if (current) palette.primary else palette.muted)
                 name.text = song.title
+                badge.bind(song, host.songStorage.value)
                 artist.text = song.artist
                 artist.visibility = if (song.artist.isBlank()) View.GONE else View.VISIBLE
                 if (isActivated != current) {

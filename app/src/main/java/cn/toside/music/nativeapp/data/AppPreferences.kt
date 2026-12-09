@@ -48,6 +48,7 @@ internal class AppPreferences(context: Context, name: String = "app-settings") {
     val audioOffload get() = bool("player.isEnableAudioOffload")
     val audioCacheBytes get() = string("player.cacheSize", "1024").toLongOrNull()?.coerceIn(0, 8192)?.times(1024 * 1024) ?: (1024L * 1024 * 1024)
     val downloadPattern get() = string("download.fileName", "歌名 - 歌手")
+    val confirmMeteredDownloads get() = bool(CONFIRM_METERED_DOWNLOADS, true)
     val theme get() = string("theme.mode", "light")
     val accent get() = string("theme.accent", "green")
     val menuOnRight get() = string("common.drawerLayoutPosition", "left") == "right"
@@ -56,6 +57,7 @@ internal class AppPreferences(context: Context, name: String = "app-settings") {
     val showExit get() = bool("common.showExitBtn", true)
 
     companion object {
+        const val CONFIRM_METERED_DOWNLOADS = "download.confirmMetered"
         const val PREFETCH_NEXT_TRACK = "player.prefetchNextTrack"
         const val PREDICTIVE_BACK = "common.predictiveBack"
     }

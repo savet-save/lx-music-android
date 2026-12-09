@@ -24,4 +24,6 @@
     <string name="settings_source_validating">Validating source…</string>
     <string name="settings_source_importing">Importing…</string>
     <string name="settings_source_success">Source imported and enabled</string>
+    <string name="settings_confirm_metered_downloads">Confirm downloads on metered networks</string>
+    <string name="settings_confirm_metered_downloads_hint">Applies to songs and app updates. Turn off to allow downloads over metered networks without confirmation.</string>
 </resources>

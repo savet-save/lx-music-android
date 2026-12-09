@@ -51,6 +51,7 @@ class DownloadCompleteReceiver : BroadcastReceiver() {
         if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
         val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
         if (id >= 0 && Downloads(context).ownsSystemId(id)) {
+            Downloads.notifyChanged()
             DownloadLyricsJob.schedule(context)
             DownloadFallbackJob.schedule(context)
             Mp3ConversionJob.schedule(context)

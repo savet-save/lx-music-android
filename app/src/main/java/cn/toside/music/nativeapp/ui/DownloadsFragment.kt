@@ -209,7 +209,8 @@ class DownloadsFragment : PageFragment() {
         DownloadStatus.CONVERTING -> getString(R.string.bili_converting)
         DownloadStatus.PAUSED -> getString(when (task.reason) {
             DownloadManager.PAUSED_WAITING_FOR_NETWORK -> R.string.download_wait_network
-            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> R.string.download_wait_wifi
+            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> if (task.systemId == null)
+                R.string.music_download_wait_unmetered else R.string.download_wait_wifi
             DownloadManager.PAUSED_WAITING_TO_RETRY -> R.string.download_wait_retry
             else -> R.string.download_paused
         })

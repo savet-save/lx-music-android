@@ -14,8 +14,11 @@ import cn.toside.music.nativeapp.data.Playlists
 import cn.toside.music.nativeapp.data.QueueStore
 import cn.toside.music.nativeapp.data.Song
 import cn.toside.music.nativeapp.lyrics.LyricLine
+import cn.toside.music.nativeapp.lyrics.LyricWord
 import cn.toside.music.nativeapp.lyrics.Lyrics
 import cn.toside.music.nativeapp.ui.DesktopLyricSettings
+import cn.toside.music.nativeapp.ui.DesktopLyrics
+import cn.toside.music.nativeapp.ui.LyricTextView
 import cn.toside.music.nativeapp.ui.MainActivity
 import cn.toside.music.nativeapp.ui.PlayerLyricScroll
 import cn.toside.music.nativeapp.ui.UiPalette
@@ -59,6 +62,9 @@ import android.os.Bundle
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
 import android.util.AtomicFile
 import android.util.TypedValue
 import android.view.Gravity
@@ -69,6 +75,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.widget.ListView
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.RadioButton
@@ -861,8 +868,13 @@ class PlaybackSettingsTest {
                     assertEquals(task.localUri, item.uri); assertNull(item.customCacheKey)
                     assertEquals(song, fixture.player.state.value.song)
                     assertEquals("flac24bit", context.getSharedPreferences("player", 0).getString("quality", null))
-                    fixture.player.clearQueue()
                 }
+                invoke(fixture.activity, "showPlaybackQueue")
+                waitFor {
+                    fixture.activity.window.decorView.findViewWithTag<View>("song-storage-badge")?.contentDescription ==
+                        fixture.activity.getString(R.string.song_downloaded_badge)
+                }
+                main { fixture.activity.closePlaybackList(); fixture.player.clearQueue() }
                 // A readable but corrupt downloaded file is preserved; the full cache can still play.
                 DownloadFiles(context).output(task.localUri!!).use { it.write(ByteArray(bytes.size)) }
                 main { fixture.player.play(listOf(song), 0) }
@@ -879,6 +891,12 @@ class PlaybackSettingsTest {
                 main { fixture.player.play(listOf(song), 0) }
                 waitFor { fixture.player.state.value.playing }
                 main { assertEquals(cachedUri, (field(fixture.player, "nativePlayer") as NativeAudioPlayer).engine.currentMediaItem!!.localConfiguration!!.uri) }
+                invoke(fixture.activity, "showPlaybackQueue")
+                waitFor {
+                    fixture.activity.window.decorView.findViewWithTag<View>("song-storage-badge")?.contentDescription ==
+                        fixture.activity.getString(R.string.song_cached_badge)
+                }
+                main { fixture.activity.closePlaybackList() }
             } finally {
                 main { fixture.player.clearQueue() }
                 downloads.list().filter { it.song == song }.forEach { downloads.remove(it) }
@@ -1127,15 +1145,35 @@ class PlaybackSettingsTest {
                 assertNull(cache.cachedUri(AudioStreamCache.key(song, "flac")))
                 assertEquals("flac24bit", context.getSharedPreferences("player", 0).getString("quality", null))
                 main { fixture.player.clearQueue() }
+
+                context.getSharedPreferences("player", 0).edit().putString("quality", "320k").commit()
+                server.requests.clear()
+                main { fixture.player.play(listOf(song), 0) }
+                waitFor { fixture.player.state.value.playing }
+                assertFalse(fixture.player.state.value.usingPlaybackCache)
+                assertEquals(listOf("320k"), server.requests.distinct())
+                val newCache = cache.playbackKey(song, "320k", "320k")
+                assertNotEquals(AudioStreamCache.key(song, "320k"), newCache)
+                waitFor { cache.cachedUri(newCache) != null }
+                main { fixture.player.clearQueue() }
+
+                server.requests.clear()
+                main { fixture.player.play(listOf(song), 0) }
+                waitFor { fixture.player.state.value.playing }
+                assertTrue(fixture.player.state.value.usingPlaybackCache)
+                assertTrue(server.requests.isEmpty())
+                main { fixture.player.clearQueue() }
+
+                context.getSharedPreferences("player", 0).edit().putString("quality", "flac24bit").commit()
                 AppPreferences(context).set("player.autoLowerQuality", false)
                 server.requests.clear()
                 main { fixture.player.play(listOf(song), 0) }
-                waitFor { fixture.player.state.value.error != null }
-                assertFalse(fixture.player.state.value.preparing)
+                waitFor { fixture.player.state.value.playing }
+                assertTrue(fixture.player.state.value.usingPlaybackCache)
                 assertEquals(listOf("flac24bit"), server.requests.distinct())
                 main { fixture.player.clearQueue() }
                 AppPreferences(context).set("player.autoLowerQuality", true)
-                cache.remove(AudioStreamCache.key(song, "320k"))
+                cache.removeSong(AudioStreamCache.key(song, ""))
                 server.failAll = true; server.requests.clear()
                 main { fixture.player.play(listOf(song), 0) }
                 waitFor { fixture.player.state.value.error != null }
@@ -1467,13 +1505,66 @@ class PlaybackSettingsTest {
         val preferences = context.getSharedPreferences("desktop-lyrics", Context.MODE_PRIVATE)
         val saved = preferences.all.toMap()
         try {
-            shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
-            waitFor { Settings.canDrawOverlays(context) }
+            shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW ignore")
+            waitFor { !Settings.canDrawOverlays(context) }
+            preferences.edit().clear().putBoolean("enabled", true).commit()
             withPlayback { fixture ->
                 val settings = DesktopLyricSettings(context)
-                settings.enabled = true
+                main { fixture.activity.settingsActions().desktopLyrics() }
+                waitFor { fixture.activity.settingsFragment()?.view != null }
+                val enableBox = fixture.activity.settingsFragment()!!.requireView()
+                    .findViewWithTag<CheckBox>("desktop-lyrics-enabled")
+                main {
+                    assertFalse(enableBox.isChecked)
+                    enableBox.performClick()
+                    assertFalse(enableBox.isChecked)
+                    assertFalse(settings.enabled)
+                }
+                waitFor { !fixture.activity.hasWindowFocus() }
+                instrumentation.uiAutomation.waitForIdle(250, 5_000)
+                shell("input keyevent KEYCODE_BACK")
+                waitFor { fixture.activity.hasWindowFocus() }
+                main {
+                    assertFalse(enableBox.isChecked)
+                    enableBox.performClick()
+                }
+                waitFor { !fixture.activity.hasWindowFocus() }
+                instrumentation.uiAutomation.waitForIdle(250, 5_000)
+                shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+                waitFor { Settings.canDrawOverlays(context) }
+                shell("input keyevent KEYCODE_BACK")
+                waitFor { fixture.activity.hasWindowFocus() && enableBox.isChecked && settings.isActive }
+                main { fixture.activity.closeSettings() }
+                fixture.bind()
                 fixture.play()
-                val overlay = field(fixture.player, "desktopLyrics")!!
+                val overlay = field(fixture.player, "desktopLyrics") as DesktopLyrics
+                waitFor { (field(overlay, "view") as? TextView)?.isAttachedToWindow == true }
+                val target = field(overlay, "view") as TextView
+                main {
+                    assertEquals(Gravity.CENTER_HORIZONTAL, target.gravity and Gravity.HORIZONTAL_GRAVITY_MASK)
+                    val window = field(overlay, "params") as android.view.WindowManager.LayoutParams
+                    assertEquals((fixture.player.resources.displayMetrics.widthPixels - window.width) / 2, window.x)
+                    listOf(0 to Gravity.LEFT, 2 to Gravity.RIGHT).forEach { (alignment, gravity) ->
+                        settings.set("align", alignment)
+                        fixture.player.refreshLyricPreferences()
+                        assertEquals(gravity, target.gravity and Gravity.HORIZONTAL_GRAVITY_MASK)
+                    }
+                    settings.set("align", 1)
+                }
+                invoke(fixture.activity, "showPlayerDetails")
+                waitFor { fixture.activity.playerFragment()?.view != null }
+                val lyricButton = fixture.activity.playerFragment()!!.requireView()
+                    .findViewWithTag<TextView>("player-desktop-lyrics-toggle")
+                main {
+                    assertEquals("词", lyricButton.text.toString())
+                    assertTrue(lyricButton.isSelected)
+                    lyricButton.performClick()
+                    assertFalse(lyricButton.isSelected)
+                    assertNull(field(overlay, "view"))
+                    lyricButton.performClick()
+                    assertTrue(lyricButton.isSelected)
+                    fixture.activity.closePlayerDetails()
+                }
                 waitFor { (field(overlay, "view") as? TextView)?.isAttachedToWindow == true }
                 main { fixture.activity.moveTaskToBack(true) }
                 assertTrue((field(overlay, "view") as TextView).isAttachedToWindow)
@@ -1493,6 +1584,132 @@ class PlaybackSettingsTest {
                 waitFor { !Settings.canDrawOverlays(context) }
                 main { settings.enabled = true; fixture.player.refreshLyricPreferences() }
                 assertNull(field(overlay, "view"))
+            }
+        } finally { restore(preferences, saved); shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW $oldMode") }
+    }
+
+    private fun lyricPixels(view: TextView, color: Int): List<Int> {
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        return try {
+            view.draw(Canvas(bitmap).apply { translate(-view.scrollX.toFloat(), -view.scrollY.toFloat()) })
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            pixels.indices.filter { index ->
+                val pixel = pixels[index]
+                val red = Color.red(pixel)
+                val green = Color.green(pixel)
+                Color.alpha(pixel) > 160 && when (color) {
+                    Color.GREEN -> green > 128 && green > 2 * red
+                    Color.RED -> red > 128 && red > 2 * green
+                    else -> pixel == color
+                }
+            }.map { it % bitmap.width }
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun eachLyricCharacterSweepsLeftToRightWithLivePositionAndFreezesWhenPaused() {
+        main {
+            val line = LyricLine(0, "H", listOf(LyricWord(0, 1000, 0, 1)))
+            val settings = PlayerSettings(context, "lyric-sweep-test")
+            val view = LyricTextView(context).apply {
+                gravity = Gravity.RIGHT
+                textSize = 56f
+                layoutParams = ViewGroup.LayoutParams(480, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            var live = 0L
+            view.showTimed(line, settings, 0, Color.RED, Color.GREEN, livePosition = { live })
+            view.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            val buffer = view.text
+            assertTrue(lyricPixels(view, Color.RED).isNotEmpty())
+            assertTrue(lyricPixels(view, Color.GREEN).isEmpty())
+            live = 500L
+            val played = lyricPixels(view, Color.GREEN)
+            val unplayed = lyricPixels(view, Color.RED)
+            assertTrue("Halfway through the character: played=${played.size}, unplayed=${unplayed.size}",
+                played.isNotEmpty() && unplayed.isNotEmpty())
+            assertTrue(played.max() < unplayed.min())
+            live = 1000L
+            assertTrue(lyricPixels(view, Color.RED).isEmpty())
+            assertTrue(lyricPixels(view, Color.GREEN).size > played.size)
+            view.showTimed(line, settings, 500, Color.RED, Color.GREEN)
+            assertEquals(played, lyricPixels(view, Color.GREEN))
+            assertSame(buffer, view.text)
+        }
+    }
+
+    @Test fun desktopLyricsSingleLineScrollsWhileWordHighlightAdvances() = runBlocking {
+        fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+        val oldMode = Regex("SYSTEM_ALERT_WINDOW: ([a-z]+)").find(shell("appops get ${context.packageName} SYSTEM_ALERT_WINDOW"))
+            ?.groupValues?.get(1) ?: "default"
+        val preferences = context.getSharedPreferences("desktop-lyrics", Context.MODE_PRIVATE)
+        val saved = preferences.all.toMap()
+        try {
+            shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+            waitFor { Settings.canDrawOverlays(context) }
+            preferences.edit().clear().putBoolean("enabled", true).putBoolean("animation", false)
+                .putBoolean("single", true).putInt("width", 20).putInt("font", 32)
+                .putInt("unplayed", Color.RED).putInt("played", Color.GREEN).commit()
+            withPlayback { fixture ->
+                val lrc = File(context.cacheDir, "desktop-sweep-${fixture.id}.lrc")
+                try {
+                    lrc.writeText("[00:00.00]<0,1000>H")
+                    Lyrics(context).import(fixture.id, "local", Uri.fromFile(lrc))
+                } finally { lrc.delete() }
+                fixture.play()
+                waitFor { fixture.player.lyricState.value.lines.singleOrNull()?.text == "H" }
+                main { fixture.player.pause() }
+                instrumentation.waitForIdleSync()
+                val overlay = field(fixture.player, "desktopLyrics") as DesktopLyrics
+                val song = requireNotNull(fixture.player.state.value.song)
+                val state = fixture.player.state.value
+                val singleCharacter = PlayerLyrics("${song.source}:${song.id}", listOf(LyricLine(0, "H",
+                    listOf(LyricWord(0, 1000, 0, 1)))))
+                main { overlay.render(state.copy(position = 500), singleCharacter) }
+                val target = field(overlay, "view") as TextView
+                waitFor { target.layout?.text?.toString() == "H" }
+                main {
+                    val played = lyricPixels(target, Color.GREEN)
+                    val unplayed = lyricPixels(target, Color.RED)
+                    assertTrue("Desktop glyph ${target.text}: played=${played.size}, unplayed=${unplayed.size}, scrollX=${target.scrollX}",
+                        played.isNotEmpty() && unplayed.isNotEmpty())
+                    assertTrue(played.max() < unplayed.min())
+                }
+                val line = "一二三四五六七八九十".repeat(12)
+                val lyrics = PlayerLyrics("${song.source}:${song.id}", listOf(LyricLine(0, line,
+                    listOf(LyricWord(0, 1000, 0, 10), LyricWord(1000, 1000, 10, 20)))))
+                main { overlay.render(state.copy(position = 500), lyrics) }
+                waitFor { target.layout?.getLineWidth(0)?.let { it > target.width } == true }
+                fun snapshot(): Bitmap {
+                    lateinit var bitmap: Bitmap
+                    main {
+                        bitmap = Bitmap.createBitmap(target.width, target.height, Bitmap.Config.ARGB_8888)
+                        target.draw(Canvas(bitmap))
+                    }
+                    return bitmap
+                }
+                val buffer = target.text as Spanned
+                assertEquals(line, buffer.toString())
+                assertEquals(TextUtils.TruncateAt.MARQUEE, target.ellipsize)
+                main { overlay.render(state.copy(position = 1500), lyrics) }
+                assertSame(buffer, target.text)
+                assertTrue(buffer.getSpans(0, buffer.length, ForegroundColorSpan::class.java).any { buffer.getSpanEnd(it) == 15 })
+                val highlighted = snapshot()
+                repeat(5) {
+                    delay(150)
+                    main { overlay.render(state.copy(position = 1500), lyrics) }
+                }
+                val scrolled = snapshot()
+                assertFalse("The marquee should move even when the same lyric is rendered repeatedly", highlighted.sameAs(scrolled))
+                highlighted.recycle(); scrolled.recycle()
+                main {
+                    DesktopLyricSettings(context).set("single", false)
+                    overlay.render(state, lyrics)
+                    assertNull(target.ellipsize)
+                    assertEquals(5, target.maxLines)
+                }
             }
         } finally { restore(preferences, saved); shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW $oldMode") }
     }

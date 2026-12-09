@@ -32,7 +32,8 @@ internal class NativeAudioPlayer(context: Context, cache: AudioStreamCache?, pri
     private val changed: (NativeAudioPlayer) -> Unit, private val completed: (NativeAudioPlayer) -> Unit,
     private val failed: (NativeAudioPlayer, String) -> Unit, headers: Map<String,String> = emptyMap(),
     retryBudget: PlaybackRetryBudget = PlaybackRetryBudget(), audioSessionId: Int = C.AUDIO_SESSION_ID_UNSET,
-    equalizerEnabled: Boolean = false, readFromStart: Boolean = false, freshConnection: Boolean = false) {
+    equalizerEnabled: Boolean = false, readFromStart: Boolean = false, freshConnection: Boolean = false,
+    cacheOnly: Boolean = false) {
     private val retryPolicy = StreamingRetryPolicy(retryBudget)
     internal val streamRetriesExhausted get() = retryPolicy.exhausted
     internal var failedHttpStatus: Int? = null
@@ -67,7 +68,7 @@ internal class NativeAudioPlayer(context: Context, cache: AudioStreamCache?, pri
     }
     internal val engine = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(if (cache == null) DefaultMediaSourceFactory(context)
         else DefaultMediaSourceFactory(cache.dataSource(headers, transferListener, readFromStart = { readFullResponse },
-            freshConnection = { reconnecting }) { call ->
+            freshConnection = { reconnecting }, cacheOnly = cacheOnly) { call ->
             lastUpstreamActivity = SystemClock.elapsedRealtime()
             upstreamCall.set(call)
             if (released) call.cancel()

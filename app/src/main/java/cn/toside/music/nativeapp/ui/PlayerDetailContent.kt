@@ -21,6 +21,7 @@ import org.json.JSONObject
 internal data class PlayerDetailActions(
     val close: () -> Unit,
     val lyrics: () -> Unit,
+    val desktopLyrics: () -> Unit,
     val previous: () -> Unit,
     val play: () -> Unit,
     val next: () -> Unit,
@@ -68,6 +69,13 @@ internal class PlayerDetailContent(
         styles.label("LX", 58f, palette.primary).apply { gravity = Gravity.CENTER }, readLevel, onRecordMotionChanged)
     val coverImage get() = record.image
     val pageToggle = icon(59697, R.string.ui_9dbfa9b42bb3, 24f, actions.lyrics).apply { tag = "player-lyrics-toggle" }
+    private val desktopLyricToggle = styles.label("词", 22f, palette.muted).apply {
+        tag = "player-desktop-lyrics-toggle"
+        gravity = Gravity.CENTER
+        background = styles.touch()
+        isFocusable = true
+        setOnClickListener { actions.desktopLyrics() }
+    }
     val toggle = icon(59653, R.string.ui_c3396195e91c, if (adaptive.splitPlayer) 28f else 42f, actions.play).apply {
         tag = "player-play"; setTextColor(palette.primary)
     }
@@ -145,8 +153,8 @@ internal class PlayerDetailContent(
             listOf(previous, toggle, next).forEach { addView(it, LayoutParams(0, -1, 1f)) }
         }
         val tools = LinearLayout(context).apply { tag = "player-tools"; gravity = Gravity.CENTER }
-        val toolViews = if (adaptive.splitPlayer) listOf(pageToggle, queue, comments, mode, collect)
-            else listOf(pageToggle, collect, mode, comments)
+        val toolViews = if (adaptive.splitPlayer) listOf(pageToggle, desktopLyricToggle, queue, comments, mode, collect)
+            else listOf(pageToggle, desktopLyricToggle, collect, mode, comments)
         toolViews.forEach { view ->
             if (adaptive.splitPlayer) view.textSize = 17f
             view.setTextColor(palette.muted)
@@ -175,6 +183,15 @@ internal class PlayerDetailContent(
     }
 
     fun setPlaying(playing: Boolean) = record.setPlaying(playing)
+
+    fun showDesktopLyricsEnabled(enabled: Boolean) {
+        desktopLyricToggle.isSelected = enabled
+        desktopLyricToggle.setTextColor(if (enabled) palette.primary else palette.muted)
+        desktopLyricToggle.contentDescription = context.getString(
+            if (enabled) R.string.desktop_lyrics_disable else R.string.ui_fbd649d1c94d
+        )
+        desktopLyricToggle.tooltipText = desktopLyricToggle.contentDescription
+    }
 
     fun showLyrics(show: Boolean) {
         lyrics.visibility = if (show) View.VISIBLE else View.GONE

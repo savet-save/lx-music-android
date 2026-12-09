@@ -134,6 +134,9 @@ class MainActivity : FragmentActivity() {
     private var incomingHandled = false
     private var startupPlayerPending = false
     private var stateJob: Job? = null
+    private var songStorageJob: Job? = null
+    private val mutableSongStorage = MutableStateFlow(SongStorage())
+    internal val songStorage = mutableSongStorage.asStateFlow()
     private var loadJob: Job? = null
     private var suggestionJob: Job? = null
     private var syncService: SyncService? = null
@@ -165,6 +168,8 @@ class MainActivity : FragmentActivity() {
     private var pendingSourceExportId: String? = null
     private var pactDialog: Dialog? = null
     private lateinit var preferences: AppPreferences
+    private val desktopLyricSettings by lazy { DesktopLyricSettings(this) }
+    private var waitingForDesktopLyricPermission = false
     private lateinit var palette: UiPalette
     private lateinit var uiLayout: AdaptiveLayout
     private lateinit var lx: LxStyles
@@ -247,7 +252,6 @@ class MainActivity : FragmentActivity() {
         val conversion: Boolean = false, val address: SourceAudio? = null)
     private var pendingDownload: DownloadRequest? = null
     private var waitingForDownloadSettings = false
-    private var waitingForServiceDownload: DownloadRequest? = null
     private var downloadQualityDialog: Dialog? = null
     private sealed interface AudioAction {
         data object OpenLibrary : AudioAction
@@ -334,6 +338,7 @@ class MainActivity : FragmentActivity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             service = (binder as PlaybackService.LocalBinder).service
+            service?.refreshLyricPreferences()
             stateJob = scope.launch { service?.state?.collectLatest { renderPlayer(it) } }
             lyricJob = scope.launch { service?.lyricState?.collectLatest { value ->
                 if (value.key == lyricKey) {
@@ -355,7 +360,6 @@ class MainActivity : FragmentActivity() {
                 sourceUpdateNoticeKey = key
             } }
             waitingForServicePlayback?.let { action -> waitingForServicePlayback = null; performAudioAction(action) }
-            waitingForServiceDownload?.let { song -> waitingForServiceDownload = null; downloadSong(song) }
             if (intent.getBooleanExtra("open-player", false)) { intent.removeExtra("open-player"); showPlayerDetails() }
             handleIncomingIntent()
             settingsFragment()?.refreshSources()
@@ -398,8 +402,8 @@ class MainActivity : FragmentActivity() {
         pendingLyricSongId = savedInstanceState?.let { if (it.containsKey("lyricSongId")) it.getLong("lyricSongId") else null }
         pendingLyricSource = savedInstanceState?.getString("lyricSource") ?: "local"
         pendingDownload = savedInstanceState?.getBundle("pendingDownload")?.let(::downloadRequestFromBundle)
-        waitingForServiceDownload = savedInstanceState?.getBundle("waitingForServiceDownload")?.let(::downloadRequestFromBundle)
         waitingForDownloadSettings = savedInstanceState?.getBoolean("waitingForDownloadSettings", false) ?: false
+        waitingForDesktopLyricPermission = savedInstanceState?.getBoolean("waitingForDesktopLyricPermission") == true
         pendingAudioAction = savedInstanceState?.getBundle("pendingAudioAction")?.let(::audioActionFromBundle)
         pendingSourceExportId = savedInstanceState?.getString("source-export-id")
         incomingHandled = savedInstanceState?.getBoolean("incoming-handled", false) ?: false
@@ -426,6 +430,30 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         if (preferences.bool("common.isAgreePact")) startAppServices()
+        songStorageJob = scope.launch {
+            launch {
+                val downloads = Downloads(applicationContext)
+                Downloads.changes.collectLatest {
+                    delay(100)
+                    try {
+                        val available = downloads.downloadedTracks()
+                        mutableSongStorage.value = mutableSongStorage.value.copy(downloads = available)
+                    }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { }
+                }
+            }
+            launch {
+                AudioStreamCache.changes.collectLatest {
+                    delay(100)
+                    val cached = withContext(Dispatchers.IO) {
+                        runCatching { AudioStreamCache.get(applicationContext).completeTrackKeys() }.getOrDefault(emptySet())
+                    }
+                    mutableSongStorage.value = mutableSongStorage.value.copy(cachedTracks = cached)
+                }
+            }
+            songStorage.collect { (list.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged() }
+        }
     }
     private fun startAppServices() {
         if (bound) return
@@ -442,6 +470,7 @@ class MainActivity : FragmentActivity() {
         platformPopup.dismiss(); playlistActionsPopup.dismiss(); songActionsPopup.dismiss(); choicesPopup.dismiss()
         detailContent?.setPlaying(false)
         stateJob?.cancel()
+        songStorageJob?.cancel()
         lyricJob?.cancel()
         artworkJob?.cancel()
         sourceUpdateJob?.cancel()
@@ -454,7 +483,11 @@ class MainActivity : FragmentActivity() {
     }
     override fun onResume() {
         super.onResume()
-        service?.refreshLyricPreferences()
+        if (waitingForDesktopLyricPermission) {
+            waitingForDesktopLyricPermission = false
+            desktopLyricSettings.enabled = desktopLyricSettings.hasPermission
+        }
+        refreshDesktopLyrics()
         if (waitingForAudioSettings) {
             waitingForAudioSettings = false
             val action = pendingAudioAction; pendingAudioAction = null
@@ -493,10 +526,10 @@ class MainActivity : FragmentActivity() {
         pendingLyricSongId?.let { outState.putLong("lyricSongId", it) }
         outState.putString("lyricSource", pendingLyricSource)
         pendingDownload?.let { outState.putBundle("pendingDownload", downloadRequestToBundle(it)) }
-        waitingForServiceDownload?.let { outState.putBundle("waitingForServiceDownload", downloadRequestToBundle(it)) }
         pendingAudioAction?.let { outState.putBundle("pendingAudioAction", audioActionToBundle(it)) }
         outState.putBoolean("waitingForAudioSettings", waitingForAudioSettings)
         outState.putBoolean("waitingForDownloadSettings", waitingForDownloadSettings)
+        outState.putBoolean("waitingForDesktopLyricPermission", waitingForDesktopLyricPermission)
         pendingSourceExportId?.let { outState.putString("source-export-id", it) }
         pendingSettingsState?.let { outState.putBundle("settings-state", it) }
         super.onSaveInstanceState(outState)
@@ -1783,6 +1816,7 @@ class MainActivity : FragmentActivity() {
             },
             sourceActions = { anchor, entry, changed -> showSourceActions(anchor, entry, changed) },
             desktopLyrics = { openSettings("desktop-lyrics") },
+            setDesktopLyricsEnabled = ::setDesktopLyricsEnabled,
             syncState = { syncService?.state?.value ?: BackgroundSyncSettings(this).let { BackgroundSyncState(active = it.enabled, message = it.message) } },
             connectSync = ::connectSync,
             disconnectSync = { SyncService.disconnect(this) },
@@ -1792,6 +1826,26 @@ class MainActivity : FragmentActivity() {
             dismissSourceUpdate = { service?.dismissSourceUpdate() },
             playbackContent = ::playbackSettingsContent
         )
+    private fun setDesktopLyricsEnabled(enabled: Boolean) {
+        val needsPermission = enabled && !desktopLyricSettings.hasPermission
+        desktopLyricSettings.enabled = enabled && !needsPermission
+        if (needsPermission && !waitingForDesktopLyricPermission) {
+            waitingForDesktopLyricPermission = true
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", packageName, null)))
+            } catch (_: RuntimeException) {
+                waitingForDesktopLyricPermission = false
+                toast(getString(R.string.desktop_lyrics_permission_required))
+            }
+        }
+        refreshDesktopLyrics()
+    }
+    private fun refreshDesktopLyrics() {
+        val enabled = desktopLyricSettings.isActive
+        settingsFragment()?.refreshDesktopLyricEnabled(enabled)
+        detailContent?.showDesktopLyricsEnabled(enabled)
+        service?.refreshLyricPreferences()
+    }
     private fun exportDiagnostics() {
         @Suppress("DEPRECATION")
         startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -2121,6 +2175,7 @@ class MainActivity : FragmentActivity() {
         }
         val content = PlayerDetailContent(this, uiLayout, palette, iconFont, scroll, PlayerDetailActions(
             close = ::closePlayerDetails, lyrics = ::toggleDetailPage,
+            desktopLyrics = { setDesktopLyricsEnabled(!desktopLyricSettings.isActive) },
             previous = { service?.previous() }, play = ::togglePlayback, next = { service?.next() },
             mode = { service?.cycleMode() }, queue = ::showPlaybackQueue,
             karaoke = { showKaraoke(service?.state?.value?.song) },
@@ -2145,6 +2200,7 @@ class MainActivity : FragmentActivity() {
             override fun onStopTrackingTouch(bar: SeekBar?) { detailSeeking = false; service?.seekTo(bar?.progress ?: 0) }
         })
         palette.background(content); palette.textStyle(content)
+        content.showDesktopLyricsEnabled(desktopLyricSettings.isActive)
         // Theme artwork may contain transparent pixels. The player must cover the
         // browsing page, just as the old Dialog window's opaque surface did.
         content.background = android.graphics.drawable.LayerDrawable(arrayOf(
@@ -2166,8 +2222,9 @@ class MainActivity : FragmentActivity() {
         detailShowingLyrics = !detailShowingLyrics
         detailScroll?.cancelPreview()
         detailContent?.showLyrics(detailShowingLyrics)
-        detailActiveLine = -1
-        service?.state?.value?.let { renderDetails(it) }
+        val previousLine = detailActiveLine
+        service?.state?.value?.let(::renderDetails)
+        if (detailShowingLyrics && detailActiveLine == previousLine) detailScroll?.follow(detailActiveLine.coerceAtLeast(0))
     }
     private fun updateArtwork() {
         miniCoverImage.setImageBitmap(artworkBitmap)
@@ -2231,7 +2288,7 @@ class MainActivity : FragmentActivity() {
             if (lyricLines.isEmpty()) {
                 container.addView(TextView(this).apply { text = getString(R.string.ui_0245e1b77ac5); textSize = 16f; gravity = Gravity.CENTER; setTextColor(palette.faint) })
             } else lyricLines.forEach { line ->
-                container.addView(TextView(this).apply {
+                container.addView(LyricTextView(this).apply {
                     text = LyricRendering.text(line, playerSettings).ifBlank { "♪" }; textSize = lyricAppearance.fontSizeSp.toFloat()
                     gravity = when (lyricAppearance.alignment) { LyricAlignment.LEFT -> Gravity.LEFT; LyricAlignment.CENTER -> Gravity.CENTER_HORIZONTAL; LyricAlignment.RIGHT -> Gravity.RIGHT }
                     setTextColor(palette.muted)
@@ -2239,19 +2296,25 @@ class MainActivity : FragmentActivity() {
                 }, LinearLayout.LayoutParams(-1, -2))
             }
         }
-        val active = LrcParser.indexAt(lyricLines, LyricTiming.lyricPosition(state.position.toLong(), lyricDelayMs))
+        val position = LyricTiming.lyricPosition(state.position.toLong(), lyricDelayMs)
+        val active = LrcParser.indexAt(lyricLines, position)
         if (active != detailActiveLine || newLyrics) {
-            (container.getChildAt(detailActiveLine) as? TextView)?.let { view ->
+            (container.getChildAt(detailActiveLine) as? LyricTextView)?.let { view ->
                 view.setTextColor(palette.muted)
-                lyricLines.getOrNull(detailActiveLine)?.let { view.text = LyricRendering.text(it, playerSettings) }
+                lyricLines.getOrNull(detailActiveLine)?.let { view.showPlain(LyricRendering.text(it, playerSettings)) }
             }
             (container.getChildAt(active) as? TextView)?.setTextColor(palette.primary)
             scroll.follow(active.coerceAtLeast(0))
             detailActiveLine = active
         }
         lyricLines.getOrNull(active)?.let { line ->
-            (container.getChildAt(active) as? TextView)?.text = LyricRendering.styled(line, playerSettings, true,
-                LyricTiming.lyricPosition(state.position.toLong(), lyricDelayMs), palette.muted, palette.primary)
+            val player = service
+            val livePosition = if (state.playing && !state.preparing && player != null) {
+                { LyricTiming.lyricPosition(player.lyricPlaybackPosition().toLong(), lyricDelayMs) }
+            } else null
+            (container.getChildAt(active) as? LyricTextView)?.showTimed(
+                line, playerSettings, position, palette.muted, palette.primary, livePosition
+            )
         }
     }
     private fun hasAudioPermission(): Boolean = checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED
@@ -2760,6 +2823,7 @@ class MainActivity : FragmentActivity() {
             return
         }
         downloadQualityDialog = showDownloadQuality(this, song, palette, lx, scope,
+            probeEnabled = !onMeteredNetwork(),
             probe = { quality, progress ->
                 val cached = withContext(Dispatchers.IO) { AudioStreamCache.get(applicationContext).completeAudio(song, quality) != null }
                 if (cached) progress(DownloadProbe.MAX_BYTES)
@@ -2815,12 +2879,15 @@ class MainActivity : FragmentActivity() {
             }
             return
         }
-        val player = service ?: run { waitingForServiceDownload = request; return }
+        startDownloadWithMeteredConfirmation(preferences, onMeteredNetwork(),
+            confirm = { showMusicDownloadMeteredDialog(this, it) }
+        ) { allowMetered -> queueDownload(request, allowMetered) }
+    }
+
+    private fun queueDownload(request: DownloadRequest, allowMetered: Boolean) {
         scope.launch {
             try {
-                if (Downloads(applicationContext).startWithSources(request.song, request.quality, request.retryKey) { song, quality, excluded ->
-                        request.address?.takeIf { excluded.isEmpty() } ?: player.resolveDownloadAddress(song, quality, excluded)
-                    }) {
+                if (Downloads(applicationContext).queue(request.song, request.quality, request.retryKey, allowMetered, request.address)) {
                     toast(getString(R.string.ui_6b7ce36f8aa9))
                 }
             } catch (e: CancellationException) { throw e }
@@ -3124,6 +3191,8 @@ class MainActivity : FragmentActivity() {
                         setPadding(dp(8), 0, dp(8), 0)
                     }, LinearLayout.LayoutParams(0, -2, 1f))
                 }
+                row.addView(SongStorageBadge(context, palette).apply { bind(song, songStorage.value) },
+                    LinearLayout.LayoutParams(dp(24), dp(24)))
                 row.addView(lx.label(formatTime(song.duration.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()), 12f, palette.faint).apply {
                     gravity = Gravity.CENTER
                     visibility = if (preferences.showDuration) View.VISIBLE else View.GONE
@@ -3143,6 +3212,10 @@ class MainActivity : FragmentActivity() {
     }
     private fun renderPlayer(state: PlayerState) {
         val song = state.song
+        val playingCache = if (state.usingPlaybackCache) song?.let { it.source to it.id } else null
+        if (mutableSongStorage.value.playingCache != playingCache) {
+            mutableSongStorage.value = mutableSongStorage.value.copy(playingCache = playingCache)
+        }
         chartsFragment()?.renderPlayback(song)
         val nextLyricKey = song?.let { "${it.source}:${it.id}" }
         if (highlightedSong != nextLyricKey) {

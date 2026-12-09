@@ -24,4 +24,6 @@
     <string name="settings_source_validating">正在驗證音源…</string>
     <string name="settings_source_importing">正在匯入…</string>
     <string name="settings_source_success">音源已匯入並啟用</string>
+    <string name="settings_confirm_metered_downloads">計量付費網路下載確認</string>
+    <string name="settings_confirm_metered_downloads_hint">適用於歌曲和應用程式更新。關閉後可直接使用計量付費網路下載。</string>
 </resources>

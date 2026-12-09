@@ -9,9 +9,10 @@ class LyricFormatsTest {
         assertEquals(listOf("Hello world", "Hello world"), lines.map { it.text })
         assertEquals(listOf(1100L, 3100L), lines.map { it.timeMs })
         assertEquals(listOf(1100L, 1600L), lines.first().words.map { it.startMs })
-        assertEquals(0, LyricFormats.highlightedCharacters(lines[0], 1099))
-        assertEquals(3, LyricFormats.highlightedCharacters(lines[0], 1350))
-        assertEquals(11, LyricFormats.highlightedCharacters(lines[0], 2100))
+        val highlight = LyricHighlightTiming(lines[0])
+        assertEquals(LyricHighlight(), highlight.at(1099))
+        assertEquals(LyricHighlight(3), highlight.at(1350))
+        assertEquals(LyricHighlight(11), highlight.at(2100))
     }
     @Test fun providerPrefixAndSuffixTimingGiveEquivalentWordBoundaries() {
         val before = LyricFormats.timedSentences("[1000,1000](1000,500,0)Hello (1500,500,0)world", true)
@@ -21,10 +22,15 @@ class LyricFormatsTest {
         assertEquals(6, before.single().words[1].start)
     }
     @Test fun progressDoesNotSplitSurrogatePairsOrFillGapsPrematurely() {
-        val line = LrcParser.parse("[00:00.00]<0,1000>😀<2000,1000>ab").single()
-        assertEquals(0, LyricFormats.highlightedCharacters(line, 500))
-        assertEquals(2, LyricFormats.highlightedCharacters(line, 1500))
-        assertEquals(3, LyricFormats.highlightedCharacters(line, 2500))
+        val line = LrcParser.parse("[00:00.00]<0,1000>😀<2000,1000>a\u0301字").single()
+        val highlight = LyricHighlightTiming(line)
+        assertEquals(LyricHighlight(0, 2, 0.5f), highlight.at(500))
+        assertEquals(LyricHighlight(2), highlight.at(1000))
+        assertEquals(LyricHighlight(2), highlight.at(1500))
+        assertEquals(LyricHighlight(2, 4, 0.5f), highlight.at(2250))
+        assertEquals(LyricHighlight(4), highlight.at(2500))
+        assertEquals(LyricHighlight(4, 5, 0.5f), highlight.at(2750))
+        assertEquals(LyricHighlight(5), highlight.at(3000))
     }
     @Test fun extraLyricsAlignWithinProviderPrecisionWithoutAttachingUnrelatedLines() {
         val main = LrcParser.parse("[00:01.00]hello\n[00:02.00]world")

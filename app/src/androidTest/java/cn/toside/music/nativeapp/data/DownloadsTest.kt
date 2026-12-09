@@ -1,11 +1,8 @@
 package cn.toside.music.nativeapp.data
 
-import android.app.DownloadManager
-import android.content.Context
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import cn.toside.music.nativeapp.DownloadTestScheduler
 import cn.toside.music.nativeapp.utils.PermissionPolicy
@@ -17,6 +14,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetAddress
@@ -50,7 +49,7 @@ class DownloadsTest {
         }
     }
 
-    @Test fun downloadManagerWritesAndCompletes() = runBlocking {
+    @Test fun internalTransferWritesAndCompletes() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         // This test calls the downloader directly, after the UI permission-flow pass in CI.
@@ -59,7 +58,6 @@ class DownloadsTest {
                 instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
             }
         }
-        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val worker = thread {
             try { server.accept().use { socket ->
@@ -70,34 +68,25 @@ class DownloadsTest {
             } } catch (_: java.net.SocketException) { }
         }
         val song = Song(-123, Uri.EMPTY, "LX 下载测试", "测试", 0, "kg", "{}")
-        var id: Long? = null
+        val downloads = Downloads(context)
         try {
-            val downloadId = Downloads(context).enqueue(song, Uri.parse("http://127.0.0.1:${server.localPort}/test.mp3"))
-            id = downloadId
-            val scheduler = DownloadTestScheduler(downloadId)
-            var status = DownloadManager.STATUS_PENDING
-            var reason = 0
+            val audio = cn.toside.music.nativeapp.source.SourceAudio("http://127.0.0.1:${server.localPort}/test.mp3", "128k")
+            assertTrue(downloads.queue(song, "128k", null, allowMetered = true, prepared = audio))
+            val scheduler = DownloadTestScheduler()
             val deadline = SystemClock.elapsedRealtime() + 60000
-            while (SystemClock.elapsedRealtime() < deadline) {
-                manager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                        reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                    }
-                }
-                if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED) break
-                scheduler.onStatus(status)
+            var task = downloads.list().single { it.song == song }
+            while (!task.failed && task.status != DownloadStatus.COMPLETE && SystemClock.elapsedRealtime() < deadline) {
+                if (task.status == DownloadStatus.QUEUED) scheduler.runIfEligible()
                 delay(250)
+                task = Downloads(context).list().single { it.song == song }
             }
-            assertEquals("DownloadManager status=$status reason=$reason; scheduler: ${scheduler.diagnostics}", DownloadManager.STATUS_SUCCESSFUL, status)
-            val contents = ParcelFileDescriptor.AutoCloseInputStream(manager.openDownloadedFile(downloadId)).bufferedReader().use { it.readText() }
+            assertEquals("${task.error}; scheduler: ${scheduler.diagnostics}", DownloadStatus.COMPLETE, task.status)
+            assertNull(task.systemId)
+            val contents = context.contentResolver.openInputStream(requireNotNull(task.localUri))!!.bufferedReader().use { it.readText() }
             assertEquals("test audio", contents)
-            val restored = Downloads(context).list().single { it.systemId == downloadId }
-            assertEquals(song.title, restored.song.title)
-            assertEquals(DownloadStatus.COMPLETE, restored.status)
-            assertEquals(100, restored.percent)
+            assertEquals(100, task.percent)
         } finally {
-            id?.let { manager.remove(it) }
+            downloads.list().filter { it.song == song }.forEach { downloads.remove(it) }
             server.close(); worker.join(2_000)
         }
     }

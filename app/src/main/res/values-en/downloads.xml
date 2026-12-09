@@ -52,4 +52,9 @@
     <string name="download_probe_checking">Checking download availability</string>
     <string name="download_probe_available">Download available</string>
     <string name="download_probe_unavailable">Download currently unavailable</string>
+    <string name="music_download_metered_title">Download this song over a metered network?</string>
+    <string name="music_download_wait_unmetered">Wait for an unmetered connection</string>
+    <string name="music_download_metered_message">Data charges may apply. Download now or wait for an unmetered connection.</string>
+    <string name="song_downloaded_badge">Downloaded</string>
+    <string name="song_cached_badge">Cached</string>
 </resources>

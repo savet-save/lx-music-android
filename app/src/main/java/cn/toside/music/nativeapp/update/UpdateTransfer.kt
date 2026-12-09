@@ -13,7 +13,7 @@ import kotlin.coroutines.coroutineContext
 internal data class UpdateResume(val offset: Long, val total: Long, val etag: String)
 
 /** Partial bytes and their HTTP validator live together in a private directory for this download. */
-internal class PartialUpdate(val directory: File) {
+internal class PartialUpdate(val directory: File, private val maxBytes: Long = NativeUpdates.MAX_BYTES) {
     val file = File(directory, "download.part")
     private val validator = File(directory, "validator")
 
@@ -23,7 +23,7 @@ internal class PartialUpdate(val directory: File) {
         validator.bufferedReader().use { reader ->
             val total = reader.readLine()?.toLongOrNull() ?: return null
             val etag = reader.readLine()?.takeIf { it.matches(STRONG_ETAG) } ?: return null
-            if (offset < total && total <= NativeUpdates.MAX_BYTES && (expectedSize == 0L || total == expectedSize)) {
+            if (offset < total && total <= maxBytes && (expectedSize == 0L || total == expectedSize)) {
                 UpdateResume(offset, total, etag)
             } else null
         }
@@ -46,7 +46,11 @@ internal class PartialUpdate(val directory: File) {
 
 internal class UpdateHttpFailure(val code: Int) : IOException()
 
-internal class UpdateTransfer(private val client: Call.Factory) {
+internal class UpdateTransfer(
+    private val client: Call.Factory,
+    private val maxBytes: Long = NativeUpdates.MAX_BYTES,
+    private val headers: Map<String, String> = emptyMap(),
+) {
     private var activeCall: Call? = null
     private var cancelled = false
 
@@ -71,7 +75,8 @@ internal class UpdateTransfer(private val client: Call.Factory) {
 
     private suspend fun transfer(part: PartialUpdate, url: String, expectedSize: Long, progress: suspend (Long, Long) -> Unit) {
         val resume = part.resume(expectedSize)
-        val full = Request.Builder().url(url).header("Accept-Encoding", "identity").build()
+        val full = Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }
+            .header("Accept-Encoding", "identity").build()
         if (resume != null) {
             progress(resume.offset, resume.total)
             val range = full.newBuilder().header("Range", "bytes=${resume.offset}-").header("If-Range", resume.etag).build()
@@ -97,7 +102,7 @@ internal class UpdateTransfer(private val client: Call.Factory) {
     private suspend fun receiveFull(response: Response, part: PartialUpdate, expectedSize: Long, progress: suspend (Long, Long) -> Unit) {
         val length = response.body?.contentLength() ?: throw IOException("Missing update body")
         val total = if (expectedSize > 0) expectedSize else length
-        if (total > NativeUpdates.MAX_BYTES || (length >= 0 && length != total)) throw IOException("Invalid update size")
+        if (total > maxBytes || (length >= 0 && length != total)) throw IOException("Invalid download size")
         part.discard()
         // Commit the validator before writing any bytes of this representation.
         part.remember(response.header("ETag"), total)
@@ -106,8 +111,8 @@ internal class UpdateTransfer(private val client: Call.Factory) {
 
     private suspend fun receive(response: Response, part: PartialUpdate, offset: Long, total: Long, progress: suspend (Long, Long) -> Unit) {
         val body = response.body ?: throw IOException("Missing update body")
-        if (!response.hasIdentityEncoding()) throw IOException("Encoded update body")
-        val limit = if (total >= 0) total else NativeUpdates.MAX_BYTES
+        if (!response.hasIdentityEncoding()) throw IOException("Encoded download body")
+        val limit = if (total >= 0) total else maxBytes
         var current = offset
         FileOutputStream(part.file, offset > 0).use { output ->
             val input = body.byteStream()
@@ -121,12 +126,12 @@ internal class UpdateTransfer(private val client: Call.Factory) {
                 }
                 current += count
                 if (current > limit) {
-                    throw IOException("Update exceeds expected size")
+                    throw IOException("Download exceeds expected size")
                 }
                 output.write(buffer, 0, count)
             }
         }
-        if (current == 0L || (total >= 0 && current != total)) throw IOException("Incomplete update")
+        if (current == 0L || (total >= 0 && current != total)) throw IOException("Incomplete download")
     }
 
     private fun matchesRange(response: Response, resume: UpdateResume): Boolean {

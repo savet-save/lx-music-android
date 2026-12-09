@@ -85,7 +85,8 @@ import org.json.JSONObject
 
 data class PlayerState(val song: Song? = null, val playing: Boolean = false, val preparing: Boolean = false,
     val position: Int = 0, val duration: Int = 0, val error: String? = null, val mode: PlayMode = PlayMode.LIST_LOOP,
-    val playbackRate: Float = 1f, val volume: Float = 1f, val playRequested: Boolean = false)
+    val playbackRate: Float = 1f, val volume: Float = 1f, val playRequested: Boolean = false,
+    val usingPlaybackCache: Boolean = false)
 internal data class PlayerLyrics(val key: String? = null, val lines: List<LyricLine> = emptyList(), val error: String? = null)
 internal data class PlayerArtwork(val key: String? = null, val bitmap: Bitmap? = null)
 
@@ -187,7 +188,7 @@ class PlaybackService : Service() {
         preferBilibiliSubtitles = preferences.preferBilibiliSubtitles
         matcher = SongMatcher(applicationContext, scope)
         lyrics = Lyrics(applicationContext)
-        desktopLyrics = DesktopLyrics(this)
+        desktopLyrics = DesktopLyrics(this, ::lyricPlaybackPosition)
         mode = runCatching { PlayMode.valueOf(getSharedPreferences("player", MODE_PRIVATE).getString("mode", null) ?: "LIST_LOOP") }.getOrDefault(PlayMode.LIST_LOOP)
         mutableState.value = mutableState.value.copy(mode = mode, playbackRate = settings.playbackRate, volume = settings.volume)
         userSource = UserSources(applicationContext)
@@ -195,6 +196,11 @@ class PlaybackService : Service() {
         getSharedPreferences("player", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefetchPreferencesListener)
         scope.launch { DislikeStore(this@PlaybackService).syncChanges.collect { resetPrefetch() } }
         cn.toside.music.nativeapp.data.DownloadFallbackJob.schedule(applicationContext)
+        scope.launch {
+            try { cn.toside.music.nativeapp.data.MusicDownloadJob.restore(applicationContext) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { DiagnosticLog(this@PlaybackService).record("downloads", e.message.orEmpty(), "WARN") }
+        }
         cn.toside.music.nativeapp.data.Mp3ConversionJob.schedule(applicationContext)
         cn.toside.music.nativeapp.data.Mp3ConversionJob.schedule(applicationContext)
         scope.launch { sourceMutex.withLock { runCatching { userSource.loadSaved() } } }
@@ -551,6 +557,7 @@ class PlaybackService : Service() {
     private var playbackSourceSearch: SourceAudioResolver.Playback? = null
     private var startup: PlaybackStartup? = null
     private var playbackPreferredQuality = "128k"
+    private val failedDownloads = mutableSetOf<Uri>()
     private var playbackRetries = PlaybackRetryBudget()
     private var playbackAddresses = PlaybackAddresses()
     private val failedPlaybackCacheKeys = mutableSetOf<String>()
@@ -604,6 +611,8 @@ class PlaybackService : Service() {
                 .takeIf { it >= 0 } ?: PLAYBACK_QUALITIES.lastIndex)
             else -> listOf(preferred)
         }
+
+    private fun cachePreference(song: Song, preferred: String) = if (song.source == "bili") "original" else preferred
 
     private suspend fun resolveAudio(song: Song, quality: String): ResolvedAudio {
         var original: Exception? = null
@@ -697,19 +706,22 @@ class PlaybackService : Service() {
             if (song.source == "local" || blocked(song)) continue
             val prefix = runCatching { AudioStreamCache.key(song, "") }.getOrNull() ?: continue
             if (prefix == playingKey) continue
-            val cached = playbackCacheQualities(song, preferred).firstNotNullOfOrNull { quality ->
-                cache.playbackUri(prefix + quality)?.let { ResolvedAudio(it.toString(), quality) }
-            }
-            if (cached != null && cache.cachedUri(prefix + cached.quality) != null) continue
             val downloaded = completedDownloads ?: downloads.list().filter { it.status == DownloadStatus.COMPLETE }
                 .groupBy { it.song.source to it.song.id }.also { completedDownloads = it }
-            if (downloads.playbackUri(song, preferred, downloaded[song.source to song.id].orEmpty()) != null) continue
+            if (downloads.playbackUri(song, candidates = downloaded[song.source to song.id].orEmpty()) != null) continue
+            val cachePreference = cachePreference(song, preferred)
+            val cached = playbackCacheQualities(song, preferred).firstNotNullOfOrNull { quality ->
+                cache.playbackUri(cache.playbackKey(song, quality, cachePreference))?.let { ResolvedAudio(it.toString(), quality) }
+            }
             val resolved = cached ?: resolvePrefetch(song, preferred) ?: return@withContext
-            val key = prefix + resolved.quality
+            val key = cache.playbackKey(song, resolved.quality, cachePreference)
+            if (cache.cachedUri(key) != null) continue
             val uri = Uri.parse(resolved.url)
             val headers = if (song.source == "bili") cn.toside.music.nativeapp.online.BilibiliApi.audioHeaders else emptyMap()
             currentCoroutineContext().ensureActive()
-            if (cached == null) cache.remember(key, uri, resolved.bitrate, song.duration, resolved.trackId)
+            if (cached == null) {
+                cache.remember(key, uri, resolved.bitrate, song.duration, resolved.trackId, preferredQuality = cachePreference)
+            }
             cache.prefetch(uri, key, headers, limit)
             return@withContext
         }
@@ -735,6 +747,7 @@ class PlaybackService : Service() {
         startup = null
         val preferred = preferredQuality()
         playbackPreferredQuality = preferred
+        failedDownloads.clear()
         playbackRetries = PlaybackRetryBudget()
         playbackAddresses = PlaybackAddresses(); failedPlaybackCacheKeys.clear()
         playbackFailureReported = false
@@ -781,14 +794,17 @@ class PlaybackService : Service() {
     }
     private suspend fun prepareStreamingPlayer(song: Song, preferred: String, position: Int, useDownloads: Boolean = true, skipCache: Boolean = false) {
         if (song.source == "local") { prepareNativePlayer(song, song.uri, position, null, null); return }
-        if (useDownloads) Downloads(applicationContext).playbackUri(song, preferred)?.let {
-            startup?.buffer("download", preferred)
+        if (useDownloads) Downloads(applicationContext).playbackUri(song, excluded = failedDownloads.toSet())?.let {
+            startup?.buffer("download", null)
             prepareNativePlayer(song, it, position, null, null, downloaded = true); return
         }
         val cache = withContext(Dispatchers.IO) { AudioStreamCache.get(applicationContext).also { it.updateLimit(preferences.audioCacheBytes) } }
         val qualities = playbackCacheQualities(song, preferred)
         val cached = if (skipCache) null else withContext(Dispatchers.IO) {
-            qualities.firstNotNullOfOrNull { quality -> cache.playbackUri(AudioStreamCache.key(song, quality))?.let { ResolvedAudio(it.toString(), quality) } }
+            qualities.firstNotNullOfOrNull { quality ->
+                val key = cache.playbackKey(song, quality, cachePreference(song, preferred))
+                cache.playbackUri(key)?.let { ResolvedAudio(it.toString(), quality) }
+            }
         }
         if(cached == null && song.source == "bili" && JSONObject(song.sourceInfo ?: "{}").optLong("cid") <= 0) {
             check(userSource.bilibiliEnabled()) { "请在设置 → 自定义音源中启用 B站音源" }
@@ -810,24 +826,26 @@ class PlaybackService : Service() {
 
     private suspend fun prepareResolvedStream(song: Song, resolved: ResolvedAudio, position: Int, cache: AudioStreamCache,
         cached: Boolean = false, refreshFrom: String? = null) {
-        val key = AudioStreamCache.key(song, resolved.quality)
         val selected = playbackAddresses.choose(resolved.url, resolved.backupUrls)
         val uri = Uri.parse(selected)
         // A refreshed address can be the same URL even when its byte ranges failed.
         val readFromStart = selected == refreshFrom
-        // Different script providers can return different encodings at the same nominal quality.
-        val discardPartial = song.source != "bili" && !cached && !readFromStart && key in failedPlaybackCacheKeys
-        withContext(Dispatchers.IO) {
-            if (discardPartial) cache.remove(key)
-            cache.remember(key, uri, resolved.bitrate, if (cached) null else song.duration, resolved.trackId, resetRedirect = refreshFrom != null)
+        val key = withContext(Dispatchers.IO) {
+            val preferred = cachePreference(song, playbackPreferredQuality)
+            val cacheKey = cache.playbackKey(song, resolved.quality, preferred)
+            // Different script providers can return different encodings at the same nominal quality.
+            if (song.source != "bili" && !cached && !readFromStart && cacheKey in failedPlaybackCacheKeys) cache.remove(cacheKey)
+            cache.remember(cacheKey, uri, resolved.bitrate, if (cached) null else song.duration, resolved.trackId,
+                resetRedirect = refreshFrom != null, preferredQuality = preferred.takeUnless { cached })
+            cacheKey
         }
         startup?.buffer(if (cached) "cache" else "stream", resolved.quality)
-        prepareNativePlayer(song, uri, position, cache, key, resolved.quality, readFromStart = readFromStart)
+        prepareNativePlayer(song, uri, position, cache, key, resolved.quality, readFromStart = readFromStart, cached = cached)
     }
 
     private fun failNativePlayback(song: Song, position: Int, cache: AudioStreamCache?, key: String?, quality: String?, error: String,
         exhausted: Boolean = false, skipCache: Boolean = true, discardCache: Boolean = false, tryNext: Boolean = true,
-        refreshFrom: String? = null) {
+        refreshFrom: String? = null, retryDownloads: Boolean = false, offlineCache: Boolean = false) {
         val current = mutableState.value.song ?: return
         if (current.id != song.id || current.source != song.source || playbackFailureReported) return
         val seek = activeSeek
@@ -838,21 +856,26 @@ class PlaybackService : Service() {
         if (!retry) activeSeek = null
         if (key != null) failedPlaybackCacheKeys.add(key)
         mutableState.value = mutableState.value.copy(preparing = retry, playing = false, position = target,
-            playRequested = retry && playWhenReady,
+            playRequested = retry && playWhenReady, usingPlaybackCache = false,
             error = if (retry) null else message(R.string.playback_error, error))
         publish()
         if (!retry) return
         resolveJob?.cancel()
         val refreshBilibili = song.source == "bili"
-        val retryDelay = if (refreshBilibili) playbackRetries.nextDelayMs() else 0L.takeIf { tryNext }
+        val retryDelay = when {
+            offlineCache -> null
+            retryDownloads -> 0L
+            refreshBilibili -> playbackRetries.nextDelayMs()
+            else -> 0L.takeIf { tryNext }
+        }
         resolveJob = scope.launch {
+            if (discardCache && key != null) withContext(Dispatchers.IO) { cache?.remove(key) }
             if (retryDelay == null) {
                 finishFailedPlayback(song, cache, error)
                 return@launch
             }
             try {
-                if (discardCache && key != null) withContext(Dispatchers.IO) { cache?.remove(key) }
-                if (refreshBilibili) {
+                if (refreshBilibili && !retryDownloads) {
                     DiagnosticLog(this@PlaybackService).record("playback", "$error; automatic retry ${playbackRetries.used}/3${if (exhausted) "; HTTP load budget exhausted" else ""}", "WARN")
                     delay(retryDelay)
                 } else {
@@ -863,7 +886,7 @@ class PlaybackService : Service() {
                     DiagnosticLog(this@PlaybackService).record("playback", "$error; trying the next audio source", "WARN")
                 }
                 val preferred = if (refreshBilibili) quality ?: preferredQuality() else playbackPreferredQuality
-                prepareStreamingPlayer(current, preferred, seek?.target ?: target, useDownloads = false, skipCache = skipCache)
+                prepareStreamingPlayer(current, preferred, seek?.target ?: target, useDownloads = retryDownloads, skipCache = skipCache)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (refreshBilibili) failNativePlayback(current, seek?.target ?: target, cache, key, quality, e.localizedMessage.orEmpty())
@@ -888,14 +911,26 @@ class PlaybackService : Service() {
 
     private suspend fun finishFailedPlayback(song: Song, cache: AudioStreamCache?, error: String) {
         playbackSourceSearch?.close(); playbackSourceSearch = null
-        startup?.finish("failed")
         val failedKeys = failedPlaybackCacheKeys.toList()
-        withContext(Dispatchers.IO) {
-            val failedCache = cache ?: AudioStreamCache.existing()
+        val audioCache = cache ?: AudioStreamCache.existing()
+        val fallback = withContext(Dispatchers.IO) {
             failedKeys.forEach { failedKey ->
-                if (failedCache?.cachedUri(failedKey) == null) failedCache?.remove(failedKey)
+                if (audioCache?.cachedUri(failedKey) == null) audioCache?.remove(failedKey)
             }
+            audioCache?.completeAudios(song)?.filterNot { it.second.key in failedKeys }
+                ?.minByOrNull { (quality, _) ->
+                    if (quality == cachePreference(song, playbackPreferredQuality)) -1 else
+                        PLAYBACK_QUALITIES.indexOf(quality).takeIf { it >= 0 } ?: Int.MAX_VALUE
+                }
         }
+        if (fallback != null) {
+            val (quality, audio) = fallback
+            startup?.buffer("cache", quality)
+            prepareNativePlayer(song, audio.uri, state.value.position, audioCache, audio.key, quality,
+                cached = true, offlineCache = true)
+            return
+        }
+        startup?.finish("failed")
         playbackFailureReported = true
         val notice = when {
             activeSeek != null -> message(R.string.playback_seek_failed)
@@ -910,13 +945,16 @@ class PlaybackService : Service() {
         publish()
     }
 
-    private fun retryDownloadedPlayback(song: Song, position: Int, error: String) {
-        DiagnosticLog(this).record("playback", "$error; trying cache after downloaded audio failed", "WARN")
-        failNativePlayback(song, position, null, null, null, error, skipCache = false)
+    private fun retryDownloadedPlayback(song: Song, uri: Uri, position: Int, error: String) {
+        failedDownloads.add(uri)
+        DiagnosticLog(this).record("playback", "$error; downloaded audio could not be played", "WARN")
+        failNativePlayback(song, position, null, null, null, error, skipCache = false, retryDownloads = true)
     }
 
     private fun prepareNativePlayer(song: Song, uri: Uri, position: Int, cache: AudioStreamCache?, key: String?, quality: String? = null,
-        downloaded: Boolean = false, readFromStart: Boolean = false) {
+        downloaded: Boolean = false, readFromStart: Boolean = false, cached: Boolean = false,
+        offlineCache: Boolean = false) {
+        mutableState.value = state.value.copy(usingPlaybackCache = cached)
         val current = NativeAudioPlayer(this, cache, preferences.audioOffload, { engine ->
             if (nativePlayer === engine) {
                 if (!engine.preparing) { seekRecovery?.cancel(); seekRecovery = null; activeSeek = null }
@@ -927,18 +965,18 @@ class PlaybackService : Service() {
             }
         }, { engine -> if (nativePlayer === engine) onCompleted() }, { engine, error ->
             if (nativePlayer === engine) {
-                if (downloaded) retryDownloadedPlayback(song, engine.position, error)
+                if (downloaded) retryDownloadedPlayback(song, uri, engine.position, error)
                 else {
                     playbackAddresses.failed(uri.toString(), engine.failedHttpStatus in setOf(401, 403, 404, 410))
                     val detail = engine.failedHttpStatus?.let { message(R.string.playback_http_error, it) } ?: error
                     failNativePlayback(song, engine.position, cache, key, quality, detail, engine.streamRetriesExhausted,
                         discardCache = engine.contentError || engine.failedHttpStatus == 416,
-                        refreshFrom = uri.toString().takeIf { cache != null && !engine.contentError })
+                        refreshFrom = uri.toString().takeIf { cache != null && !engine.contentError }, offlineCache = offlineCache)
                 }
             }
         }, if(song.source == "bili") cn.toside.music.nativeapp.online.BilibiliApi.audioHeaders else emptyMap(), playbackRetries,
             audioSessionId = equalizer.audioSessionId, equalizerEnabled = equalizer.state?.enabled == true, readFromStart = readFromStart,
-            freshConnection = activeSeek != null)
+            freshConnection = activeSeek != null, cacheOnly = offlineCache)
         current.measureAudioLevels = playbackLevelsEnabled
         nativePlayer = current
         val startAt = pendingSeek ?: position
@@ -948,8 +986,8 @@ class PlaybackService : Service() {
             if (nativePlayer === current && current.preparing) activeSeek?.let { watchSeek(current, it) }
         }
         catch (e: Exception) {
-            if (downloaded) retryDownloadedPlayback(song, startAt, e.localizedMessage.orEmpty())
-            else failNativePlayback(song, startAt, cache, key, quality, e.localizedMessage.orEmpty())
+            if (downloaded) retryDownloadedPlayback(song, uri, startAt, e.localizedMessage.orEmpty())
+            else failNativePlayback(song, startAt, cache, key, quality, e.localizedMessage.orEmpty(), offlineCache = offlineCache)
         }
     }
     private fun preparePlayer(song: Song, uri: Uri, resumePosition: Int) {
@@ -1137,6 +1175,10 @@ class PlaybackService : Service() {
         if (state.preparing) return state.position
         return try { nativePlayer?.position ?: player?.currentPosition ?: state.position }
         catch (_: IllegalStateException) { state.position }
+    }
+    internal fun lyricPlaybackPosition(): Int {
+        val state = mutableState.value
+        return if (state.playing && !mediaPlayerSeeking) currentPosition(state) else state.position
     }
     private fun updatePosition() {
         val state = mutableState.value

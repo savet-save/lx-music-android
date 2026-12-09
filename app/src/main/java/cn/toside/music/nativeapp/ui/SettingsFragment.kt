@@ -7,6 +7,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.lifecycle.lifecycleScope
+import androidx.navigation.NavController
+import androidx.navigation.fragment.findNavController
+import cn.toside.music.nativeapp.R
 import cn.toside.music.nativeapp.utils.StoreHelper
 
 /** A full settings screen in the activity back stack, with work owned by its view lifecycle. */
@@ -14,6 +17,11 @@ class SettingsFragment : PageFragment() {
     private var page: SettingsPage? = null
     private var pageState: Bundle? = null
     private var preferences: SharedPreferences? = null
+    private var navigation: NavController? = null
+    private val destinationListener = NavController.OnDestinationChangedListener { _, destination, _ ->
+        // A committed navigation can leave the settings view alive during its exit animation.
+        if (destination.id != R.id.settings_page) page?.cancelImport()
+    }
     private val appearanceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         val host = activity as? MainActivity ?: return@OnSharedPreferenceChangeListener
         if (key in SettingsPage.themeKeys) host.refreshSettingsAppearance(recreate = false)
@@ -40,6 +48,7 @@ class SettingsFragment : PageFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        navigation = findNavController().also { it.addOnDestinationChangedListener(destinationListener) }
         preferences = StoreHelper.getSP().also {
             it.registerOnSharedPreferenceChangeListener(appearanceListener)
         }
@@ -49,6 +58,7 @@ class SettingsFragment : PageFragment() {
     internal fun savePageState(): Bundle? = page?.saveState() ?: pageState
     internal fun refreshSources() { page?.refreshSources() }
     internal fun refreshPlayback() { page?.refreshPlayback() }
+    internal fun refreshDesktopLyricEnabled(enabled: Boolean) { page?.refreshDesktopLyricEnabled(enabled) }
     internal fun selectCategory(id: String) { page?.selectCategory(id) }
     internal fun renderSyncState(value: cn.toside.music.nativeapp.sync.BackgroundSyncState) { page?.renderSyncState(value) }
     override fun onStop() { page?.dismissPopups(); super.onStop() }
@@ -66,6 +76,7 @@ class SettingsFragment : PageFragment() {
     }
 
     override fun onDestroyView() {
+        navigation?.removeOnDestinationChangedListener(destinationListener); navigation = null
         preferences?.unregisterOnSharedPreferenceChangeListener(appearanceListener); preferences = null
         pageState = page?.saveState() ?: pageState
         page?.close(); page = null

@@ -1,7 +1,6 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package cn.toside.music.nativeapp.data
 
-import android.app.DownloadManager
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -24,13 +23,12 @@ import org.junit.runner.RunWith
 class BilibiliMp3Test {
     private val context=InstrumentationRegistry.getInstrumentation().targetContext
     internal suspend fun waitFor(downloads:Downloads,key:String, lyrics:Boolean=false):DownloadTask = withTimeout(240_000) {
-        var systemId:Long?=null; var scheduler:DownloadTestScheduler?=null
+        val scheduler = DownloadTestScheduler()
         while(true) {
             val task=downloads.list().single { it.key==key }
             check(!task.failed) { "${task.status}: ${task.reason}: ${task.error}" }
             if(task.status==DownloadStatus.COMPLETE && (!lyrics || task.lyricStatus==DownloadLyricStatus.SAVED)) return@withTimeout task
-            if(systemId!=task.systemId) { systemId=task.systemId;scheduler=systemId?.let(::DownloadTestScheduler) }
-            if(task.status in setOf(DownloadStatus.QUEUED,DownloadStatus.PAUSED)) scheduler?.onStatus(DownloadManager.STATUS_PENDING)
+            if (task.status == DownloadStatus.QUEUED) scheduler.runIfEligible()
             delay(250)
         }
         error("unreachable")

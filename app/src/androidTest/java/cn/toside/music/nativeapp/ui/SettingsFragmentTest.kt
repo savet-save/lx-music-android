@@ -1,5 +1,6 @@
 package cn.toside.music.nativeapp.ui
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -19,6 +20,7 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.net.Uri
 import cn.toside.music.nativeapp.data.Song
+import androidx.navigation.NavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -40,6 +42,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class SettingsFragmentTest {
@@ -281,6 +284,55 @@ class SettingsFragmentTest {
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             preferences.edit().apply { if (previous == null) remove(key) else putBoolean(key, previous) }.commit()
+        }
+    }
+
+    @Test fun meteredDownloadConfirmationDefaultsOnAndControlsSongsAndUpdates() {
+        val context = instrumentation.targetContext
+        val preferenceStore = context.getSharedPreferences("app-settings", 0)
+        val key = AppPreferences.CONFIRM_METERED_DOWNLOADS
+        val previous = preferenceStore.all[key] as? Boolean
+        preferenceStore.edit().remove(key).commit()
+        val activity = start()
+        try {
+            val preferences = AppPreferences(activity)
+            val release = NativeRelease("99.0.0", "", "")
+            val prompts: List<((Boolean) -> Unit) -> AlertDialog> = listOf(
+                { start -> showMusicDownloadMeteredDialog(activity, start) },
+                { start -> showUpdateMeteredDialog(activity, release, start) },
+            )
+            instrumentation.runOnMainSync { activity.openSettings("basic") }
+            val fragment = settings(activity)
+            instrumentation.runOnMainSync {
+                val toggle = fragment.requireView().findViewWithTag<Switch>("settings-$key")
+                assertTrue(toggle.isChecked)
+                for (prompt in prompts) {
+                    val dialog = startDownloadWithMeteredConfirmation(preferences, metered = true, confirm = prompt) {
+                        fail("Metered downloads should wait for the user's choice")
+                    }
+                    assertTrue(requireNotNull(dialog).isShowing)
+                    dialog.dismiss()
+                }
+                val choices = mutableListOf<Boolean>()
+                assertNull(startDownloadWithMeteredConfirmation(preferences, metered = false, confirm = prompts.first()) {
+                    choices.add(it)
+                })
+                assertEquals(listOf(false), choices)
+                toggle.performClick()
+                assertFalse(preferences.confirmMeteredDownloads)
+                fragment.selectCategory("theme")
+                fragment.selectCategory("basic")
+                assertFalse(fragment.requireView().findViewWithTag<Switch>("settings-$key").isChecked)
+                for (prompt in prompts) {
+                    assertNull(startDownloadWithMeteredConfirmation(preferences, metered = true, confirm = prompt) {
+                        choices.add(it)
+                    })
+                }
+                assertEquals(listOf(false, true, true), choices)
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            preferenceStore.edit().apply { if (previous == null) remove(key) else putBoolean(key, previous) }.commit()
         }
     }
 
@@ -554,6 +606,7 @@ class SettingsFragmentTest {
                 instrumentation.runOnMainSync { invoke(activity, "showSources") }
                 val fragment = settings(activity)
                 val root = fragment.requireView()
+                lateinit var importing: Job
                 instrumentation.runOnMainSync {
                     (descendants(root).first { it.tag == "settings-source-url" } as EditText).setText("${server.address}/slow")
                     descendants(root).first { it.tag == "settings-source-import" }.performClick()
@@ -563,17 +616,35 @@ class SettingsFragmentTest {
                     descendants(root).first { it.tag == "settings-category-sources" }.performClick()
                     assertFalse(descendants(root).first { it.tag == "settings-source-import" }.isEnabled)
                     assertFalse(descendants(root).first { it.tag == "settings-source-url" }.isEnabled)
+                    val page = SettingsFragment::class.java.getDeclaredField("page").apply { isAccessible = true }.get(fragment)
+                    importing = SettingsPage::class.java.getDeclaredField("importJob").apply { isAccessible = true }.get(page) as Job
                 }
+                assertTrue("The test server must receive the pending download", server.started.await(5, TimeUnit.SECONDS))
                 val target = if ((field(activity, "palette") as UiPalette).theme.id == "blue") "green" else "blue"
                 instrumentation.runOnMainSync { preferences.edit().putString("theme.id", target).putBoolean("common.isAutoTheme", false).commit() }
                 await { (field(activity, "palette") as UiPalette).theme.id == target }
-                instrumentation.runOnMainSync {
-                    assertSame(fragment, activity.settingsFragment())
-                    assertFalse(descendants(root).first { it.tag == "settings-source-import" }.isEnabled)
-                    assertFalse(descendants(root).first { it.tag == "settings-source-url" }.isEnabled)
-                    activity.closeSettings()
+                val navigation = activity.navigationController()
+                val cancelledOnExit = CompletableDeferred<Boolean>()
+                val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+                    if (destination.id != R.id.settings_page) cancelledOnExit.complete(importing.isCancelled)
                 }
-                await { activity.settingsFragment() == null }
+                try {
+                    instrumentation.runOnMainSync {
+                        assertSame(fragment, activity.settingsFragment())
+                        assertFalse(descendants(root).first { it.tag == "settings-source-import" }.isEnabled)
+                        assertFalse(descendants(root).first { it.tag == "settings-source-url" }.isEnabled)
+                        assertTrue(importing.isActive)
+                        navigation.addOnDestinationChangedListener(listener)
+                        activity.onBackPressedDispatcher.onBackPressed()
+                    }
+                    assertTrue("Leaving Settings must cancel the download at navigation commit",
+                        withTimeout(5000) { cancelledOnExit.await() })
+                    server.releaseSlowResponse()
+                    withTimeout(5000) { importing.join() }
+                    await { fragment.view == null }
+                } finally {
+                    instrumentation.runOnMainSync { navigation.removeOnDestinationChangedListener(listener) }
+                }
             }
             assertEquals(before.selected, player.sourceCatalog().selected)
             assertEquals(before.entries.map { it.id }, player.sourceCatalog().entries.map { it.id })

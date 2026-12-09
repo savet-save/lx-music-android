@@ -107,7 +107,7 @@ class BilibiliOriginalDownloadTest {
                 assertTrue(downloads.startWithSources(song, "aac-30216") { _, quality, _ -> SourceAudio(server.url("good"), quality) })
                 val key = downloads.list().single { it.song.id == song.id }.key
                 val task = BilibiliMp3Test().waitFor(downloads, key)
-                assertEquals(DownloadStatus.COMPLETE, task.status); assertNotNull(task.systemId)
+                assertEquals(DownloadStatus.COMPLETE, task.status); assertNull(task.systemId)
                 assertTrue(task.fileName!!.endsWith(".m4a")); assertFalse(task.isConversion)
                 val local = requireNotNull(downloads.downloadedSong(task))
                 assertArrayEquals(file.readBytes(), bytes(local.uri)); assertEquals("audio/mp4a-latm", mime(local.uri))

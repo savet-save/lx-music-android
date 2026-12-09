@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -50,6 +51,7 @@ internal class SettingsActions(
     val importLocal: () -> Unit,
     val sourceActions: (View, UserSourceEntry, () -> Unit) -> Unit,
     val desktopLyrics: () -> Unit,
+    val setDesktopLyricsEnabled: (Boolean) -> Unit = {},
     val syncState: () -> BackgroundSyncState = { BackgroundSyncState() },
     val connectSync: (String, String) -> Unit = { _, _ -> },
     val disconnectSync: () -> Unit = {},
@@ -114,11 +116,15 @@ internal class SettingsPage(
     internal val backgroundColor get() = palette.surface
     internal fun close() { choicePopup.dismiss(); section?.close(); scope.cancel() }
     internal fun dismissPopups() { choicePopup.dismiss() }
+    internal fun cancelImport() { importJob?.cancel() }
     internal fun renderSyncState(value: BackgroundSyncState) {
         syncSection?.render(value)
         tabs["sync"]?.text = text(R.string.ui_727036c7fc2a) + if (value.conflict != null) " •" else ""
     }
     internal fun selectCategory(id: String) { if (categories.any { it.first == id }) select(id) }
+    internal fun refreshDesktopLyricEnabled(enabled: Boolean) {
+        content.findViewWithTag<CheckBox>("desktop-lyrics-enabled")?.isChecked = enabled
+    }
     internal fun refreshPlayback() {
         if (current != "playback") return
         if (!scroll.isLayoutRequested) positions[current] = scroll.scrollY
@@ -202,7 +208,9 @@ internal class SettingsPage(
             "basic" -> basic()
             "playback" -> playback()
             "vocal-separation" -> vocalSeparation()
-            "desktop-lyrics" -> content.addView(desktopLyricSettingsContent(activity, choicePopup) { player()?.refreshLyricPreferences() })
+            "desktop-lyrics" -> content.addView(desktopLyricSettingsContent(activity, choicePopup, actions.setDesktopLyricsEnabled) {
+                player()?.refreshLyricPreferences()
+            })
             "list" -> lists()
             "sources" -> sources()
             "theme" -> themes()
@@ -243,6 +251,8 @@ internal class SettingsPage(
         choice(R.string.ui_6089721beb10, "common.fontScale", arrayOf("80%", "90%", "100%", "110%", "120%", "130%", "150%"), arrayOf("0.8", "0.9", "1.0", "1.1", "1.2", "1.3", "1.5"), "1.0")
         choice(R.string.comments_image_limit, "common.commentImageMaxSize", arrayOf("1 MiB", "2 MiB", "4 MiB", "8 MiB", "16 MiB", "32 MiB"), arrayOf("1", "2", "4", "8", "16", "32"), "16")
         note(text(R.string.comments_image_limit_hint))
+        toggle(R.string.settings_confirm_metered_downloads, AppPreferences.CONFIRM_METERED_DOWNLOADS, true,
+            R.string.settings_confirm_metered_downloads_hint)
         toggle(R.string.ui_11c5a044b748, "common.showBackBtn")
         toggle(R.string.ui_c9edbe7646fb, "common.showExitBtn", true)
         choice(R.string.ui_d715550e650d, "common.drawerLayoutPosition", arrayOf(text(R.string.ui_6a24b14f33c7), text(R.string.ui_1cf1d4d0b24b)), arrayOf("left", "right"), "left")
@@ -417,7 +427,7 @@ internal class SettingsPage(
                 sourceMessage = text(R.string.settings_source_validating); updateImportState()
                 service.importSource(script)
                 sourceMessage = text(if (player()?.sourceCatalog()?.enabled?.contains(UserSourceLibrary.metadata(script).id) == true) R.string.settings_source_success else R.string.sources_import_disabled); sourceUrl = ""; sourceInput?.text?.clear(); refreshSources()
-            } catch (e: CancellationException) { throw e }
+            } catch (e: CancellationException) { sourceMessage = null; throw e }
             catch (e: Exception) { sourceMessage = activity.getString(R.string.ui_03f6f90cdb7a, e.localizedMessage.orEmpty()) }
             finally { importJob = null; updateImportState() }
         }
