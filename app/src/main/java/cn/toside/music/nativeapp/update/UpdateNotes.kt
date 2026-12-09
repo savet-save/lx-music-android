@@ -2,8 +2,9 @@ package cn.toside.music.nativeapp.update
 
 import java.util.Locale
 
-/** A bounded, readable preview of a release body. Downloads and verification use asset metadata. */
+/** A bounded, readable view of a release body. Downloads and verification use asset metadata. */
 internal object UpdateNotes {
+    data class Preview(val summary: String, val details: String)
     private val heading = Regex("^(#{1,6})\\s+(.+)$")
     private val listItem = Regex("^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+)")
     private val summaryHeadings = setOf("更新摘要", "更新重点", "更新重點", "releasesummary", "highlights")
@@ -18,7 +19,7 @@ internal object UpdateNotes {
     private val versionChange = Regex("(?:^|并|並|[,，；;]\\s*)(?:更新|升级|升級|调整|調整)(?:原生)?版本(?:号|號)?(?:到|至|为|為)?\\s*v?\\d+(?:\\.\\d+){1,3}\\s*[.。]?\\s*$", RegexOption.IGNORE_CASE)
     private val versionOnly = Regex("^(?:(?:bump|release|version)(?:\\s+version|\\s+to)?\\s+)?v?\\d+(?:\\.\\d+){1,3}[.。]?$", RegexOption.IGNORE_CASE)
 
-    fun summary(markdown: String): String {
+    fun preview(markdown: String, summaryLimit: Int = 5): Preview {
         val blocks = mutableListOf<String>()
         val preferredBlocks = mutableListOf<String>()
         var summaryLevel: Int? = null
@@ -63,9 +64,15 @@ internal object UpdateNotes {
             current.append(line.replaceFirst(listItem, ""))
         }
         flush()
-        val preferred = preferredBlocks.map(::plainText).filter { it.isNotBlank() }
-        return preferred.ifEmpty { blocks.map(::plainText).filter { it.isNotBlank() } }.distinct().take(5)
-            .joinToString("\n") { "• ${shorten(it)}" }
+        val all = blocks.map(::plainText).filter(String::isNotBlank).distinct()
+        val preferred = preferredBlocks.map(::plainText).filter(String::isNotBlank).distinct()
+        val highlights = preferred.ifEmpty { all }.take(summaryLimit)
+        val shown = highlights.filter { shorten(it) == it }.map { it.trimEnd('.', '。') }.toSet()
+        val details = all.filterNot { it.trimEnd('.', '。') in shown }.distinctBy { it.trimEnd('.', '。') }
+        return Preview(
+            highlights.joinToString("\n") { "• ${shorten(it)}" },
+            details.joinToString("\n\n") { "• $it" },
+        )
     }
 
     private fun plainText(block: String): String {

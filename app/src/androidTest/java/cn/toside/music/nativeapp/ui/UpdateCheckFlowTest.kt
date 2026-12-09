@@ -69,7 +69,7 @@ class UpdateCheckFlowTest {
             response.complete(release)
             awaitUi {
                 page()?.findViewWithTag<View>("update-check")?.isEnabled == true &&
-                    page()?.findViewWithTag<TextView>("update-status")?.text?.contains("999.0.0") == true
+                    page()?.findViewWithTag<TextView>("update-version")?.text == "999.0.0"
             }
             assertEquals(1, requests.get())
             assertEquals(release, NativeUpdateNotice.release.value)

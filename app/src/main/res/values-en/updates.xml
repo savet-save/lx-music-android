@@ -37,4 +37,20 @@
     <string name="update_resume">Resume update download</string>
     <string name="update_saved_partial">Download interrupted. %1$s is saved for retrying.</string>
     <string name="update_auto_check">Check for native updates on startup</string>
+    <string name="update_current_version">Installed version %1$s · %2$s</string>
+    <string name="update_check_action">Check for updates</string>
+    <string name="update_available_title">New version available</string>
+    <string name="update_in_progress_title">Update in progress</string>
+    <string name="update_downloaded_title">Update downloaded</string>
+    <string name="update_ignored_title">Version ignored</string>
+    <string name="update_transfer_title">Update download</string>
+    <string name="update_install_hint">The installer and app signature will be verified before installation.</string>
+    <string name="update_download_action">Download update</string>
+    <string name="update_cancel_action">Cancel download</string>
+    <string name="update_clear_action">Clear download</string>
+    <string name="update_notes_heading">What’s new</string>
+    <string name="update_notes_expand">Expand release notes</string>
+    <string name="update_notes_collapse">Collapse release notes</string>
+    <string name="about_project_heading">Project and licenses</string>
+    <string name="about_project_description">LX Music Native is free and open source. It is a native port of LX Music Mobile by 落雪无痕.</string>
 </resources>

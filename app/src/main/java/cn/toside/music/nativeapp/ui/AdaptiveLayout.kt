@@ -61,8 +61,8 @@ internal class LxStyles(private val context: Context, private val palette: UiPal
         setColor(color); cornerRadius = dp(radius).toFloat()
         border?.let { setStroke(dp(1), it) }
     }
-    fun touch(color: Int = Color.TRANSPARENT, radius: Int = 6) = RippleDrawable(
-        ColorStateList.valueOf(blend(palette.surface, palette.primary, .18f)), shape(color, radius), shape(Color.WHITE, radius)
+    fun touch(color: Int = Color.TRANSPARENT, radius: Int = 6, border: Int? = null) = RippleDrawable(
+        ColorStateList.valueOf(blend(palette.surface, palette.primary, .18f)), shape(color, radius, border), shape(Color.WHITE, radius)
     )
     fun label(value: CharSequence, size: Float = 14f, color: Int = palette.foreground) = TextView(context).apply {
         text = value; textSize = size; setTextColor(color)

@@ -37,4 +37,20 @@
     <string name="update_resume">继续下载更新</string>
     <string name="update_saved_partial">下载中断，已保留 %1$s，重试时会尝试续传。</string>
     <string name="update_auto_check">启动时自动检查原生版更新</string>
+    <string name="update_current_version">当前版本 %1$s · %2$s</string>
+    <string name="update_check_action">检查更新</string>
+    <string name="update_available_title">发现新版本</string>
+    <string name="update_in_progress_title">正在更新</string>
+    <string name="update_downloaded_title">更新已下载</string>
+    <string name="update_ignored_title">已忽略此版本</string>
+    <string name="update_transfer_title">更新下载</string>
+    <string name="update_install_hint">安装前会校验安装包和应用签名。</string>
+    <string name="update_download_action">下载更新</string>
+    <string name="update_cancel_action">取消下载</string>
+    <string name="update_clear_action">清除下载</string>
+    <string name="update_notes_heading">更新内容</string>
+    <string name="update_notes_expand">展开更新说明</string>
+    <string name="update_notes_collapse">收起更新说明</string>
+    <string name="about_project_heading">项目与许可</string>
+    <string name="about_project_description">LX Music 原生版免费开源，基于落雪无痕的 LX Music Mobile 迁移。</string>
 </resources>

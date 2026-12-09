@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.view.KeyEvent
 import android.view.inspector.WindowInspector
 import android.widget.EditText
+import android.widget.ProgressBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.ListView
@@ -35,7 +36,9 @@ import cn.toside.music.nativeapp.player.AudioStreamCache
 import cn.toside.music.nativeapp.player.PlaybackService
 import cn.toside.music.nativeapp.source.SourceHttpFixture
 import cn.toside.music.nativeapp.update.NativeRelease
+import cn.toside.music.nativeapp.update.NativeReleases
 import cn.toside.music.nativeapp.update.NativeUpdates
+import cn.toside.music.nativeapp.update.UpdateDownload
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -87,6 +90,28 @@ class SettingsFragmentTest {
         val output = InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")
         val directory = File(output?.let(::File) ?: instrumentation.targetContext.getExternalFilesDir(null), "settings-validation").apply { mkdirs() }
         File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
+    }
+    private fun captureCompactAbout(activity: MainActivity, name: String, ready: (View) -> Boolean) {
+        if (InstrumentationRegistry.getArguments().getString("adaptiveScreenshots") != "true") return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        var controller: SettingsPage? = null
+        try {
+            lateinit var root: View
+            instrumentation.runOnMainSync {
+                val state = Bundle().apply { putString("category", "about") }
+                val compact = SettingsPage(activity, scope, { null }, noActions, AdaptiveLayout(360, 800), state) {}
+                controller = compact
+                root = compact.createContent()
+            }
+            await { ready(root) }
+            instrumentation.runOnMainSync {
+                measure(root, 360, 800)
+                capture(name, root)
+            }
+        } finally {
+            instrumentation.runOnMainSync { controller?.close() }
+            scope.cancel()
+        }
     }
     @Test fun categoriesAndControlsFitPhoneTabletAndShortWindows() {
         val activity = start()
@@ -251,6 +276,10 @@ class SettingsFragmentTest {
                 val notes = page.findViewWithTag<TextView>("update-notes")
                 notes.text.toString() == "• 减少设置弹窗。\n• 修复同步状态显示。" && notes.lineCount >= 2 && page.findViewWithTag<View>("update-download").isEnabled
             }
+            captureCompactAbout(activity, "update-available") {
+                val button = it.findViewWithTag<View>("update-download")
+                button.visibility == View.VISIBLE && button.isEnabled
+            }
             instrumentation.runOnMainSync {
                 measure(page, 600, 360)
                 val notes = page.findViewWithTag<TextView>("update-notes")
@@ -259,15 +288,20 @@ class SettingsFragmentTest {
                 scroll.scrollTo(0, notes.top)
                 assertSame(activity.window.decorView.windowToken, page.windowToken)
                 assertTrue(page.findViewWithTag<View>("update-download").isEnabled)
-                assertEquals(activity.getString(R.string.update_view_full_notes), page.findViewWithTag<TextView>("update-release-page").text.toString())
+                assertFalse(page.findViewWithTag<View>("update-release-page").isShown)
+                page.findViewWithTag<View>("update-notes-toggle").performClick()
+                val details = page.findViewWithTag<TextView>("update-notes-details")
+                assertTrue(details.isShown)
+                assertEquals("• 重构内部构建检查", details.text.toString())
+                assertTrue(page.findViewWithTag<View>("update-release-page").isShown)
                 assertTrue(NativeUpdateNotice.release.value!!.notes.contains("[abcdef0](https://example.org/commit/abcdef0)"))
                 assertTrue(NativeUpdateNotice.release.value!!.notes.contains("## APK SHA-256"))
-                assertTrue(page.findViewWithTag<TextView>("about-version").lineCount >= 3)
-                capture("update-summary", page)
                 page.findViewWithTag<View>("update-ignore").performClick()
                 assertEquals("999.0.0", preferences.getString("version.ignored", null))
                 assertFalse(page.findViewWithTag<View>("update-ignore").isEnabled)
                 assertFalse((page.findViewWithTag<TextView>("settings-category-about")).text.contains("•"))
+                assertFalse(descendants(page).filterIsInstance<TextView>().first { it.text == activity.getString(R.string.ui_038ad816c53f) }.isShown)
+                page.findViewWithTag<View>("about-project-toggle").performClick()
                 descendants(page).filterIsInstance<TextView>().first { it.text.toString() == activity.getString(cn.toside.music.nativeapp.R.string.ui_038ad816c53f) }.performClick()
                 assertEquals(View.VISIBLE, page.findViewWithTag<View>("about-license").visibility)
                 assertTrue(page.findViewWithTag<TextView>("about-license").text.contains("Apache License"))
@@ -294,6 +328,62 @@ class SettingsFragmentTest {
         } finally {
             instrumentation.runOnMainSync { NativeUpdateNotice.release.value = previous; activity.finish() }
             preferences.edit().apply { if (ignored == null) remove("version.ignored") else putString("version.ignored", ignored) }.commit()
+        }
+    }
+
+    @Test fun updateCardReplacesDownloadWithProgressAndThenInstall() {
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("native-updates", 0)
+        val previousDownload = preferences.getString("download", null)
+        val previousRelease = NativeUpdateNotice.release.value
+        val activity = start()
+        val updates = NativeUpdates(context)
+        val release = NativeRelease("999.0.0", "https://example.org/release", "- 新增下载进度", "https://example.org/update.apk",
+            size = 100, withModel = NativeReleases.hasBundledModel(context))
+        val download = UpdateDownload(System.nanoTime() and Long.MAX_VALUE, release.version, release.size, release.digest, release.withModel, release.apkUrl)
+        val apk = context.filesDir.resolve("update-downloads/${download.id}.apk")
+        try {
+            preferences.edit().putString("download", JSONObject().put("id", download.id).put("version", release.version)
+                .put("size", release.size).put("apkUrl", release.apkUrl).put("withModel", release.withModel).toString()).commit()
+            updates.reportProgress(download, 25, 100)
+            instrumentation.runOnMainSync {
+                NativeUpdateNotice.release.value = release
+                activity.openSettings("about")
+            }
+            val page = settings(activity).requireView()
+            val card = page.findViewWithTag<View>("update-card")
+            val progress = card.findViewWithTag<ProgressBar>("update-progress")
+            val fetch = card.findViewWithTag<View>("update-download")
+            val install = card.findViewWithTag<View>("update-install")
+            val cancel = card.findViewWithTag<TextView>("update-cancel")
+            await { progress.isShown && progress.progress == 25 }
+            instrumentation.runOnMainSync {
+                assertFalse(fetch.isShown)
+                assertFalse(install.isShown)
+                assertTrue(cancel.isShown)
+                assertEquals(activity.getString(R.string.update_cancel_action), cancel.text)
+            }
+            captureCompactAbout(activity, "update-downloading") {
+                val bar = it.findViewWithTag<ProgressBar>("update-progress")
+                bar.visibility == View.VISIBLE && bar.progress == 25
+            }
+            apk.parentFile?.mkdirs()
+            apk.writeBytes(ByteArray(100))
+            await { install.isShown && install.isEnabled }
+            instrumentation.runOnMainSync {
+                assertFalse(progress.isShown)
+                assertFalse(fetch.isShown)
+                assertEquals(activity.getString(R.string.update_clear_action), cancel.text)
+            }
+            captureCompactAbout(activity, "update-ready") {
+                val button = it.findViewWithTag<View>("update-install")
+                button.visibility == View.VISIBLE && button.isEnabled
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish(); NativeUpdateNotice.release.value = previousRelease }
+            updates.endTransfer(download.id)
+            apk.delete()
+            preferences.edit().apply { if (previousDownload == null) remove("download") else putString("download", previousDownload) }.commit()
         }
     }
 

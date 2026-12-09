@@ -204,7 +204,7 @@ internal class SettingsPage(
             tab.background = styles.touch(if (tab.isSelected) styles.selected else Color.TRANSPARENT)
             tab.setTypeface(null, if (tab.isSelected) Typeface.BOLD else Typeface.NORMAL)
         }
-        heading(text(categories.first { it.first == current }.second))
+        if (current != "about") heading(text(categories.first { it.first == current }.second))
         when (current) {
             "basic" -> basic()
             "playback" -> playback()
