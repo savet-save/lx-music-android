@@ -3,14 +3,17 @@ package cn.toside.music.nativeapp.ui
 import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.Build
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -106,8 +109,20 @@ internal fun showPlaylistLinkDialog(
         setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
     }
     dialog.show()
-    val availableWidth = activity.window.decorView.width.takeIf { it > 0 }
-        ?: styles.dp(activity.resources.configuration.screenWidthDp)
-    val width = (availableWidth - styles.dp(32)).coerceIn(1, styles.dp(360))
-    dialog.window?.setLayout(width, WRAP_CONTENT)
+    dialog.window?.setLayout(playlistLinkWidth(activity, styles), WRAP_CONTENT)
+}
+
+private fun playlistLinkWidth(activity: Activity, styles: LxStyles): Int {
+    val decor = activity.window.decorView
+    val visible = Rect().also(decor::getWindowVisibleDisplayFrame)
+    val configurationWidth = styles.dp(activity.resources.configuration.screenWidthDp)
+    val systemWidth = if (Build.VERSION.SDK_INT >= 30) {
+        val metrics = activity.windowManager.currentWindowMetrics
+        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        metrics.bounds.width() - insets.left - insets.right
+    } else configurationWidth
+    // A floating or resized Activity can report a decor wider than the available dialog frame.
+    val availableWidth = listOf(decor.width, visible.width(), configurationWidth, systemWidth)
+        .filter { it > 0 }.minOrNull() ?: styles.dp(360)
+    return (availableWidth - styles.dp(32)).coerceIn(1, styles.dp(360))
 }
