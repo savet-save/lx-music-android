@@ -75,7 +75,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.widget.ListView
-import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.RadioButton
@@ -1512,12 +1511,12 @@ class PlaybackSettingsTest {
                 val settings = DesktopLyricSettings(context)
                 main { fixture.activity.settingsActions().desktopLyrics() }
                 waitFor { fixture.activity.settingsFragment()?.view != null }
-                val enableBox = fixture.activity.settingsFragment()!!.requireView()
-                    .findViewWithTag<CheckBox>("desktop-lyrics-enabled")
+                val enableSwitch = fixture.activity.settingsFragment()!!.requireView()
+                    .findViewWithTag<Switch>("desktop-lyrics-enabled")
                 main {
-                    assertFalse(enableBox.isChecked)
-                    enableBox.performClick()
-                    assertFalse(enableBox.isChecked)
+                    assertFalse(enableSwitch.isChecked)
+                    enableSwitch.performClick()
+                    assertFalse(enableSwitch.isChecked)
                     assertFalse(settings.enabled)
                 }
                 waitFor { !fixture.activity.hasWindowFocus() }
@@ -1525,15 +1524,15 @@ class PlaybackSettingsTest {
                 shell("input keyevent KEYCODE_BACK")
                 waitFor { fixture.activity.hasWindowFocus() }
                 main {
-                    assertFalse(enableBox.isChecked)
-                    enableBox.performClick()
+                    assertFalse(enableSwitch.isChecked)
+                    enableSwitch.performClick()
                 }
                 waitFor { !fixture.activity.hasWindowFocus() }
                 instrumentation.uiAutomation.waitForIdle(250, 5_000)
                 shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
                 waitFor { Settings.canDrawOverlays(context) }
                 shell("input keyevent KEYCODE_BACK")
-                waitFor { fixture.activity.hasWindowFocus() && enableBox.isChecked && settings.isActive }
+                waitFor { fixture.activity.hasWindowFocus() && enableSwitch.isChecked && settings.isActive }
                 main { fixture.activity.closeSettings() }
                 fixture.bind()
                 fixture.play()

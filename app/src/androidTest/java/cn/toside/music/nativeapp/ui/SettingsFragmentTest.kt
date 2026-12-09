@@ -123,11 +123,47 @@ class SettingsFragmentTest {
                             assertTrue(input.width > 150 * activity.resources.displayMetrics.density)
                             assertEquals(1, input.maxLines)
                         }
-                        if (category in listOf("basic", "sources", "vocal-separation")) capture("${layout.widthDp}x${layout.heightDp}-$category", root)
+                        if (category in listOf("basic", "sources", "vocal-separation", "desktop-lyrics")) {
+                            capture("${layout.widthDp}x${layout.heightDp}-$category", root)
+                        }
                     }
                 }
             }
         } finally { scope.cancel(); instrumentation.runOnMainSync { activity.finish() } }
+    }
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun desktopLyricsChoiceShowsDefaultAndUpdatesTheRow() {
+        val activity = start()
+        val preferences = activity.getSharedPreferences("desktop-lyrics", 0)
+        val previous = preferences.all["align"] as? Int
+        fun menu() = WindowInspector.getGlobalWindowViews().flatMap(::descendants).filterIsInstance<ListView>()
+            .firstOrNull { it.tag == "settings-choice-menu" && it.isShown }
+        fun assertValue(row: View, label: Int) {
+            assertTrue(descendants(row).filterIsInstance<TextView>().any { it.text == activity.getString(label) })
+        }
+        try {
+            preferences.edit().remove("align").commit()
+            instrumentation.runOnMainSync { activity.openSettings("desktop-lyrics") }
+            val page = settings(activity).requireView()
+            val row = page.findViewWithTag<View>("desktop-lyrics-align")
+            await { row.isLaidOut }
+            instrumentation.runOnMainSync {
+                assertValue(row, R.string.ui_4cc3885c182e)
+                page.findViewWithTag<ScrollView>("settings-content").scrollTo(0, row.top)
+                row.performClick()
+            }
+            await { menu()?.findViewWithTag<View>("settings-choice-2") != null }
+            instrumentation.runOnMainSync {
+                val popup = checkNotNull(menu())
+                assertTrue(popup.findViewWithTag<View>("settings-choice-1").isActivated)
+                popup.performItemClick(popup.findViewWithTag("settings-choice-2"), 2, 2L)
+                assertEquals(2, preferences.getInt("align", -1))
+                assertValue(row, R.string.ui_331c711e0660)
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            preferences.edit().apply { if (previous == null) remove("align") else putInt("align", previous) }.commit()
+        }
     }
     @Test fun categoryAndSourceDraftSurviveRecreation() {
         var activity = start()

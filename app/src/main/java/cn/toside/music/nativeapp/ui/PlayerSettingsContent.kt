@@ -7,8 +7,8 @@ import cn.toside.music.nativeapp.player.LyricOffsets
 import cn.toside.music.nativeapp.player.PlayerSettings
 
 import android.app.Activity
+import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 
 internal class PlayerSettingsContent(
     private val activity: Activity,
+    private val styles: LxStyles,
     private val settings: PlayerSettings,
     private val offsets: LyricOffsets,
     private val landscape: Boolean,
@@ -104,27 +105,29 @@ internal class PlayerSettingsContent(
                 offsets.set(it, next); delay.progress = (next + LyricOffsets.MAX_DELAY) / 100; offsetChanged(it)
             }
         }
-        val offsetButtons = LinearLayout(activity)
+        val offsetButtons = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         listOf(activity.getString(R.string.ui_b54e1d73efc8) to -500, activity.getString(R.string.ui_c9aeeabf6acc) to 0, activity.getString(R.string.ui_896a97e85ced) to 500).forEach { (text, amount) ->
-            offsetButtons.addView(Button(activity).apply {
-                this.text = text; contentDescription = text; isEnabled = song != null
-                setOnClickListener { changeOffset(if (amount == 0) 0 else (song?.let(offsets::get) ?: 0) + amount) }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            val button = styles.button(text) {
+                changeOffset(if (amount == 0) 0 else (song?.let(offsets::get) ?: 0) + amount)
+            }.apply {
+                setPadding(dp(4), paddingTop, dp(4), paddingBottom)
+                isEnabled = song != null
+                alpha = if (isEnabled) 1f else .6f
+            }
+            offsetButtons.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
         }
         content.addView(offsetButtons)
-        content.addView(Button(activity).apply {
-            text = activity.getString(R.string.ui_ba2e93e73037); tag = "playback-reset"
-            setOnClickListener {
-                try {
-                    setRate(1f); setVolume(1f)
-                    settings.setFontSize(if (landscape) 22 else 21, landscape)
-                    settings.setAlignment(LyricAlignment.CENTER)
-                    rate.progress = 100; volume.progress = 100; font.progress = if (landscape) 22 else 21
-                    alignment.check(choices.getValue(LyricAlignment.CENTER).id)
-                    changeOffset(0); appearanceChanged()
-                } catch (e: RuntimeException) { ToastUtils.show(activity, e.localizedMessage ?: activity.getString(R.string.ui_3a89dbc96a55)) }
-            }
-        })
+        val reset = styles.button(activity.getString(R.string.ui_ba2e93e73037)) {
+            try {
+                setRate(1f); setVolume(1f)
+                settings.setFontSize(if (landscape) 22 else 21, landscape)
+                settings.setAlignment(LyricAlignment.CENTER)
+                rate.progress = 100; volume.progress = 100; font.progress = if (landscape) 22 else 21
+                alignment.check(choices.getValue(LyricAlignment.CENTER).id)
+                changeOffset(0); appearanceChanged()
+            } catch (e: RuntimeException) { ToastUtils.show(activity, e.localizedMessage ?: activity.getString(R.string.ui_3a89dbc96a55)) }
+        }.apply { tag = "playback-reset" }
+        content.addView(reset)
         return content
     }
     private fun formatOffset(delayMs: Int): String = activity.getString(R.string.ui_87f152e81f80) + when {

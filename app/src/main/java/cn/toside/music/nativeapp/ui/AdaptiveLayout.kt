@@ -8,6 +8,8 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import android.widget.FrameLayout
 import cn.toside.music.nativeapp.R
@@ -65,6 +67,23 @@ internal class LxStyles(private val context: Context, private val palette: UiPal
     fun label(value: CharSequence, size: Float = 14f, color: Int = palette.foreground) = TextView(context).apply {
         text = value; textSize = size; setTextColor(color)
         gravity = Gravity.CENTER_VERTICAL; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+    }
+    fun button(value: String, primary: Boolean = false, click: () -> Unit) = TextView(context).apply {
+        text = value
+        textSize = 14f
+        setTextColor(if (primary) palette.surface else palette.primary)
+        gravity = Gravity.CENTER
+        minHeight = dp(48)
+        setPadding(dp(18), dp(12), dp(18), dp(12))
+        background = touch(if (primary) palette.primary else Color.TRANSPARENT)
+        isFocusable = true
+        setOnClickListener { click() }
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = "android.widget.Button"
+            }
+        }
     }
     fun icon(code: Int, label: String, size: Float = 21f, click: () -> Unit) = label(code.toChar().toString(), size).apply {
         typeface = icons; gravity = Gravity.CENTER; contentDescription = label

@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
@@ -13,13 +14,13 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import cn.toside.music.nativeapp.R
@@ -59,7 +60,7 @@ internal class SettingsActions(
     val exportLogs: () -> Unit = {},
     val sourceUpdate: () -> UserSourceUpdate? = { null },
     val dismissSourceUpdate: () -> Unit = {},
-    val playbackContent: () -> View? = { null },
+    val playbackContent: (LxStyles) -> View? = { null },
 )
 
 /** Desktop category sidebar on wide windows, mobile category tabs on narrow windows. */
@@ -123,7 +124,7 @@ internal class SettingsPage(
     }
     internal fun selectCategory(id: String) { if (categories.any { it.first == id }) select(id) }
     internal fun refreshDesktopLyricEnabled(enabled: Boolean) {
-        content.findViewWithTag<CheckBox>("desktop-lyrics-enabled")?.isChecked = enabled
+        content.findViewWithTag<Switch>("desktop-lyrics-enabled")?.isChecked = enabled
     }
     internal fun refreshPlayback() {
         if (current != "playback") return
@@ -208,9 +209,7 @@ internal class SettingsPage(
             "basic" -> basic()
             "playback" -> playback()
             "vocal-separation" -> vocalSeparation()
-            "desktop-lyrics" -> content.addView(desktopLyricSettingsContent(activity, choicePopup, actions.setDesktopLyricsEnabled) {
-                player()?.refreshLyricPreferences()
-            })
+            "desktop-lyrics" -> desktopLyrics()
             "list" -> lists()
             "sources" -> sources()
             "theme" -> themes()
@@ -284,7 +283,7 @@ internal class SettingsPage(
                 bottomMargin = dp(12)
             })
         }
-        actions.playbackContent()?.let { content.addView(it) }
+        actions.playbackContent(styles)?.let { content.addView(it) }
         action(text(R.string.ui_486b54a7b0af), click = actions.desktopLyrics)
         toggle(R.string.ui_8a47499c40e0, "player.startupAutoPlay")
         toggle(R.string.ui_d6320dc2f6f6, "player.startupPushPlayDetailScreen")
@@ -299,6 +298,85 @@ internal class SettingsPage(
         toggle(R.string.ui_7a36a9f3c4ab, "player.isShowBluetoothFullLyric")
     }
 
+    private fun desktopLyrics() {
+        val settings = DesktopLyricSettings(activity)
+        fun refreshLyrics() { player()?.refreshLyricPreferences() }
+
+        switchRow(R.string.ui_fbd649d1c94d, "desktop-lyrics-enabled", settings.isActive).apply {
+            setOnClickListener {
+                actions.setDesktopLyricsEnabled(isChecked)
+                isChecked = settings.isActive
+            }
+        }
+        fun desktopToggle(title: Int, key: String, fallback: Boolean = false, description: Int? = null) {
+            switchRow(title, "desktop-lyrics-$key", settings.bool(key, fallback), description)
+                .setOnCheckedChangeListener { _, checked ->
+                    settings.set(key, checked)
+                    refreshLyrics()
+                }
+        }
+        desktopToggle(R.string.ui_6de595beb4c0, "locked",
+            description = if (Build.VERSION.SDK_INT >= 31) R.string.ui_ad6fb7bbb54d else null)
+        desktopToggle(R.string.ui_1c3ff44df48b, "single")
+        desktopToggle(R.string.ui_7459e7da0ad4, "animation", true)
+
+        fun slider(title: Int, key: String, min: Int, max: Int, fallback: Int) {
+            val name = text(title)
+            val initial = settings.int(key, fallback).coerceIn(min, max)
+            val valueLabel = label("$name：$initial").apply {
+                setPadding(dp(4), dp(12), dp(4), 0)
+            }
+            content.addView(valueLabel)
+            content.addView(SeekBar(activity).apply {
+                contentDescription = name
+                this.min = min
+                this.max = max
+                progress = initial
+                thumbTintList = ColorStateList.valueOf(palette.primary)
+                progressTintList = ColorStateList.valueOf(palette.primary)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                        valueLabel.text = "$name：$progress"
+                        if (fromUser) {
+                            settings.set(key, progress)
+                            refreshLyrics()
+                        }
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                    override fun onStopTrackingTouch(bar: SeekBar) = Unit
+                })
+            }, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        slider(R.string.ui_f71561b5af0a, "font", 10, 40, 18)
+        slider(R.string.ui_4b7334f3d8ae, "width", 20, 100, 90)
+        slider(R.string.ui_eda53a9cf5c1, "lines", 1, 10, 5)
+        slider(R.string.ui_04405e4a9ffd, "opacity", 10, 100, 100)
+
+        fun desktopChoice(title: Int, key: String, labels: List<Int>, values: List<Int>, fallback: Int) {
+            choiceRow(title, "desktop-lyrics-$key", labels.map(::text), values.map(Int::toString),
+                { settings.int(key, fallback).takeIf { it in values }?.toString() ?: fallback.toString() }) { value ->
+                settings.set(key, value.toInt())
+                refreshLyrics()
+            }
+        }
+        desktopChoice(R.string.ui_d1b14abbc00a, "align",
+            listOf(R.string.ui_4cc3885c182e, R.string.ui_2bd74486069f, R.string.ui_331c711e0660),
+            listOf(DesktopLyricSettings.DEFAULT_ALIGNMENT, 0, 2), DesktopLyricSettings.DEFAULT_ALIGNMENT)
+        desktopChoice(R.string.ui_128f6e763147, "vertical",
+            listOf(R.string.ui_6f2a4a02e60e, R.string.ui_4cc3885c182e, R.string.ui_3f049887991b), listOf(0, 1, 2), 0)
+        val colors = listOf(Color.WHITE, DesktopLyricSettings.DEFAULT_PLAYED_COLOR, Color.CYAN, Color.RED, Color.BLACK, Color.YELLOW)
+        val colorLabels = listOf(R.string.ui_f56e7eff58bf, R.string.ui_30c83dc25b12, R.string.ui_67035e6b7f82,
+            R.string.ui_789f61dbfcc7, R.string.ui_ed7d2c54184b, R.string.ui_d451c07d739b)
+        desktopChoice(R.string.ui_6f6364983f72, "unplayed", colorLabels, colors, Color.WHITE)
+        desktopChoice(R.string.ui_5b4844acaf2f, "played", colorLabels, colors, DesktopLyricSettings.DEFAULT_PLAYED_COLOR)
+        desktopChoice(R.string.ui_2b40dbdb39f9, "shadow", colorLabels, colors, Color.BLACK)
+        note(text(R.string.ui_d874760c91f0))
+        action(text(R.string.ui_8143c43db805)) {
+            settings.resetPosition()
+            refreshLyrics()
+        }
+    }
+
     private fun vocalSeparation() {
         note(text(R.string.mdx_settings_intro))
         val model = MdxSeparation(activity)
@@ -307,7 +385,7 @@ internal class SettingsPage(
         }
         lateinit var download: TextView
         var downloading = false
-        download = button(text(R.string.karaoke_model_download), primary = true) {
+        download = styles.button(text(R.string.karaoke_model_download), primary = true) {
             if (downloading) return@button
             downloading = true
             download.isEnabled = false
@@ -406,7 +484,7 @@ internal class SettingsPage(
             content.addView(this, LinearLayout.LayoutParams(-1, dp(56)))
         }
         note(text(R.string.settings_source_url_hint))
-        importButton = button(text(R.string.settings_source_online), true) { startImport() }.apply { tag = "settings-source-import" }
+        importButton = styles.button(text(R.string.settings_source_online), true) { startImport() }.apply { tag = "settings-source-import" }
         content.addView(importButton, LinearLayout.LayoutParams(if (layout.expanded) -2 else -1, -2).apply { topMargin = dp(8) })
         progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true; indeterminateTintList = ColorStateList.valueOf(palette.primary) }
         content.addView(progress, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
@@ -605,13 +683,6 @@ internal class SettingsPage(
     private fun noteView(value: String) = label(value, 13f, palette.muted).apply { setPadding(0, dp(4), 0, dp(16)); setLineSpacing(dp(3).toFloat(), 1f) }
     private fun note(value: String) = noteView(value).also { content.addView(it) }
     private fun divider(parent: LinearLayout) { parent.addView(View(activity).apply { setBackgroundColor(palette.divider) }, LinearLayout.LayoutParams(-1, dp(1))) }
-    private fun button(value: String, primary: Boolean = false, click: () -> Unit) = label(value, 14f, if (primary) palette.surface else palette.primary).apply {
-        gravity = Gravity.CENTER; minHeight = dp(48); setPadding(dp(18), dp(12), dp(18), dp(12))
-        background = styles.touch(if (primary) palette.primary else Color.TRANSPARENT); isFocusable = true; setOnClickListener { click() }
-        accessibilityDelegate = object : View.AccessibilityDelegate() {
-            override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(host, info); info.className = "android.widget.Button" }
-        }
-    }
     private fun action(title: String, value: String = "", parent: LinearLayout = content, click: () -> Unit): LinearLayout {
         val row = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(dp(4), dp(12), dp(4), dp(12))
@@ -624,6 +695,10 @@ internal class SettingsPage(
         return row
     }
     private fun toggle(title: Int, key: String, fallback: Boolean = false, description: Int? = null) {
+        switchRow(title, "settings-$key", preferences.bool(key, fallback), description)
+            .setOnCheckedChangeListener { _, checked -> preferences.set(key, checked); refresh() }
+    }
+    private fun switchRow(title: Int, switchTag: String, checked: Boolean, description: Int? = null): Switch {
         val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(dp(4), dp(8), dp(4), dp(8)) }
         val labels = if (description == null) label(text(title)) else column().apply {
             addView(label(text(title)))
@@ -632,25 +707,38 @@ internal class SettingsPage(
         row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(16) })
         @Suppress("UseSwitchCompatOrMaterialCode")
         val toggle = Switch(activity).apply {
-            tag = "settings-$key"; contentDescription = text(title); isChecked = preferences.bool(key, fallback)
+            tag = switchTag; contentDescription = text(title); isChecked = checked
             thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(palette.primary, palette.muted))
-            minHeight = dp(48); setOnCheckedChangeListener { _, checked -> preferences.set(key, checked); refresh() }
+            minHeight = dp(48)
         }
-        row.addView(toggle); row.setOnClickListener { toggle.toggle() }
+        row.addView(toggle); row.setOnClickListener { toggle.performClick() }
         content.addView(row, LinearLayout.LayoutParams(-1, -2)); divider(content)
+        return toggle
     }
     private fun choice(title: Int, key: String, labels: Array<String>, values: Array<String>, fallback: String, onChanged: () -> Unit = {}) {
-        fun selected() = preferences.string(key, fallback).takeIf { it in values } ?: fallback
+        choiceRow(title, "settings-$key", labels.toList(), values.toList(),
+            { preferences.string(key, fallback).takeIf { it in values } ?: fallback }) { value ->
+            preferences.set(key, value)
+            refresh()
+            onChanged()
+        }
+    }
+    private fun choiceRow(
+        title: Int,
+        tag: String,
+        labels: List<String>,
+        values: List<String>,
+        selected: () -> String,
+        onChanged: (String) -> Unit,
+    ) {
         lateinit var row: LinearLayout
         row = action(text(title), labels[values.indexOf(selected()).coerceAtLeast(0)]) {
-            choicePopup.show(row, values.toList(), labels.toList(), selected(), palette) { value ->
-                val index = values.indexOf(value)
-                preferences.set(key, value); refresh()
-                ((row.getChildAt(0) as LinearLayout).getChildAt(1) as TextView).text = labels[index]
-                onChanged()
+            choicePopup.show(row, values, labels, selected(), palette) { value ->
+                ((row.getChildAt(0) as LinearLayout).getChildAt(1) as TextView).text = labels[values.indexOf(value)]
+                onChanged(value)
             }
         }
-        row.tag = "settings-$key"
+        row.tag = tag
     }
     private fun text(id: Int) = activity.getString(id)
     private fun dp(value: Int) = styles.dp(value)

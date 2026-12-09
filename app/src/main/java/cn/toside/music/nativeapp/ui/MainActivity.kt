@@ -1657,10 +1657,10 @@ class MainActivity : FragmentActivity() {
         }
         openSettings("playback")
     }
-    private fun playbackSettingsContent(): View? {
+    private fun playbackSettingsContent(styles: LxStyles): View? {
         val player = service ?: return null
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        return PlayerSettingsContent(this, playerSettings, lyricOffsets, landscape, player.state.value.song,
+        return PlayerSettingsContent(this, styles, playerSettings, lyricOffsets, landscape, player.state.value.song,
             player::setPlaybackRate, player::setVolume, {
                 lyricAppearance = playerSettings.appearance(landscape)
                 detailRenderedLines = null

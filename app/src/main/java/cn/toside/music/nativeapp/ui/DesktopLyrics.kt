@@ -9,7 +9,6 @@ import cn.toside.music.nativeapp.player.PlayerSettings
 import cn.toside.music.nativeapp.player.PlayerState
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -22,13 +21,7 @@ import android.text.TextUtils
 import android.text.method.SingleLineTransformationMethod
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.LinearLayout
-import android.widget.SeekBar
-import android.widget.TextView
 
 internal class DesktopLyricSettings(private val context: Context, name: String = "desktop-lyrics") {
     private val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
@@ -46,6 +39,7 @@ internal class DesktopLyricSettings(private val context: Context, name: String =
 
     companion object {
         const val DEFAULT_ALIGNMENT = 1
+        val DEFAULT_PLAYED_COLOR = Color.rgb(7, 197, 86)
     }
 }
 
@@ -122,7 +116,8 @@ internal class DesktopLyrics(private val context: Context, private val playbackP
         val maxLines = if (single) 1 else settings.int("lines", 5).coerceIn(1, 10)
         if (target.maxLines != maxLines) target.maxLines = maxLines
         target.setShadowLayer(3f, 1f, 1f, settings.int("shadow", Color.BLACK))
-        val unplayed = settings.int("unplayed", Color.WHITE); val played = settings.int("played", Color.rgb(7, 197, 86))
+        val unplayed = settings.int("unplayed", Color.WHITE)
+        val played = settings.int("played", DesktopLyricSettings.DEFAULT_PLAYED_COLOR)
         target.setTextColor(played)
         val offset = offsets.get(song)
         val position = LyricTiming.lyricPosition(state.position.toLong(), offset)
@@ -160,78 +155,4 @@ internal class DesktopLyrics(private val context: Context, private val playbackP
         view?.let { label -> label.animate().cancel(); runCatching { manager.removeView(label) } }
         view = null; params = null; renderedKey = ""; dragging = false
     }
-}
-
-internal fun desktopLyricSettingsContent(
-    activity: Activity,
-    popup: PlatformPopup,
-    setEnabled: (Boolean) -> Unit,
-    refresh: () -> Unit,
-): View {
-    val settings = DesktopLyricSettings(activity)
-    val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 12, 24, 12) }
-    content.addView(CheckBox(activity).apply {
-        tag = "desktop-lyrics-enabled"
-        text = activity.getString(R.string.ui_fbd649d1c94d)
-        isChecked = settings.isActive
-        setOnClickListener {
-            setEnabled(isChecked)
-            isChecked = settings.isActive
-        }
-    })
-    fun toggle(label: String, key: String, fallback: Boolean = false) {
-        content.addView(CheckBox(activity).apply {
-            text = label; contentDescription = label; isChecked = settings.bool(key, fallback)
-            setOnCheckedChangeListener { _, value ->
-                settings.set(key, value)
-                refresh()
-            }
-        })
-    }
-    toggle(activity.getString(R.string.ui_6de595beb4c0), "locked")
-    if (Build.VERSION.SDK_INT >= 31) content.addView(TextView(activity).apply { text = activity.getString(R.string.ui_ad6fb7bbb54d) })
-    toggle(activity.getString(R.string.ui_1c3ff44df48b), "single"); toggle(activity.getString(R.string.ui_7459e7da0ad4), "animation", true)
-    fun slider(title: String, key: String, min: Int, max: Int, fallback: Int) {
-        val label = TextView(activity).apply { text = "$title：${settings.int(key, fallback)}" }
-        content.addView(label)
-        content.addView(SeekBar(activity).apply {
-            this.min = min; this.max = max; progress = settings.int(key, fallback).coerceIn(min, max); contentDescription = title
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, user: Boolean) {
-                    label.text = "$title：$value"; if (user) { settings.set(key, value); refresh() }
-                }
-                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
-            })
-        })
-    }
-    slider(activity.getString(R.string.ui_f71561b5af0a), "font", 10, 40, 18); slider(activity.getString(R.string.ui_4b7334f3d8ae), "width", 20, 100, 90)
-    slider(activity.getString(R.string.ui_eda53a9cf5c1), "lines", 1, 10, 5); slider(activity.getString(R.string.ui_04405e4a9ffd), "opacity", 10, 100, 100)
-    fun choices(title: String, key: String, labels: Array<String>, values: IntArray) {
-        content.addView(Button(activity).apply {
-            text = title
-            setOnClickListener {
-                val ids = values.map(Int::toString)
-                popup.show(this, ids, labels.toList(), settings.int(key, values.first()).toString(), UiPalette(activity, NativeThemes(activity).active())) { value ->
-                    settings.set(key, value.toInt()); refresh()
-                }
-            }
-        })
-    }
-    choices(
-        activity.getString(R.string.ui_d1b14abbc00a), "align",
-        arrayOf(activity.getString(R.string.ui_4cc3885c182e), activity.getString(R.string.ui_2bd74486069f),
-            activity.getString(R.string.ui_331c711e0660)),
-        intArrayOf(DesktopLyricSettings.DEFAULT_ALIGNMENT, 0, 2),
-    )
-    choices(activity.getString(R.string.ui_128f6e763147), "vertical", arrayOf(activity.getString(R.string.ui_6f2a4a02e60e), activity.getString(R.string.ui_4cc3885c182e), activity.getString(R.string.ui_3f049887991b)), intArrayOf(0, 1, 2))
-    val labels = arrayOf(activity.getString(R.string.ui_f56e7eff58bf), activity.getString(R.string.ui_30c83dc25b12), activity.getString(R.string.ui_67035e6b7f82), activity.getString(R.string.ui_789f61dbfcc7), activity.getString(R.string.ui_ed7d2c54184b), activity.getString(R.string.ui_d451c07d739b))
-    val colors = intArrayOf(Color.WHITE, Color.rgb(7, 197, 86), Color.CYAN, Color.RED, Color.BLACK, Color.YELLOW)
-    choices(activity.getString(R.string.ui_6f6364983f72), "unplayed", labels, colors); choices(activity.getString(R.string.ui_5b4844acaf2f), "played", labels, colors); choices(activity.getString(R.string.ui_2b40dbdb39f9), "shadow", labels, colors)
-    content.addView(TextView(activity).apply { text = activity.getString(R.string.ui_d874760c91f0) })
-    content.addView(Button(activity).apply {
-        text = activity.getString(R.string.ui_8143c43db805)
-        setOnClickListener { settings.resetPosition(); refresh() }
-    })
-    return content
 }
