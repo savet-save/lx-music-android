@@ -12,15 +12,17 @@ internal class DownloadTestScheduler(private val allowMetered: Boolean = true) {
     var diagnostics = "automatic scheduling"
         private set
 
-    fun runIfEligible() {
+    fun runIfEligible(ignoreBackoff: Boolean = false) {
         if (!enabled) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastAttempt < 1000) return
         lastAttempt = now
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val job = MusicDownloadJob.jobId(allowMetered)
+        // The plain run command overrides timing delays while still requiring connectivity.
+        val constraints = if (ignoreBackoff) "" else "-s "
         val descriptor = instrumentation.uiAutomation.executeShellCommand(
-            "cmd jobscheduler run -s ${instrumentation.targetContext.packageName} $job")
+            "cmd jobscheduler run $constraints${instrumentation.targetContext.packageName} $job")
         diagnostics = ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use { it.readText().trim() }
     }
 }

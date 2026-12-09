@@ -1,5 +1,6 @@
 package cn.toside.music.nativeapp.data
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -42,7 +43,10 @@ class MultiSourceDownloadsTest {
         val completed = withTimeoutOrNull(90_000) {
             var task = downloads.list().single { it.key == key }
             while (task.status != desired) {
-                if (task.status == DownloadStatus.QUEUED) scheduler.runIfEligible()
+                val waitingToRetry = task.status == DownloadStatus.PAUSED && task.reason == DownloadManager.PAUSED_WAITING_TO_RETRY
+                if (task.status == DownloadStatus.QUEUED || waitingToRetry) {
+                    scheduler.runIfEligible(ignoreBackoff = waitingToRetry)
+                }
                 delay(200)
                 task = downloads.list().single { it.key == key }
             }
@@ -62,6 +66,7 @@ class MultiSourceDownloadsTest {
             assertTrue(downloads.startWithSources(song, "320k", resolve = resolve))
             val key = downloads.list().single { it.song == song }.key
             waitFor(downloads, key, DownloadStatus.FAILED)
+            assertTrue(server.requestHeaders.any { it["range"] == "bytes=2048-" && it["if-range"] == "\"multi-source-test\"" })
             val restored = Downloads(context, {}, {})
             assertTrue(restored.pendingLegacySourceRetries().isEmpty())
             assertTrue(restored.retryNextSource(key, resolve))
