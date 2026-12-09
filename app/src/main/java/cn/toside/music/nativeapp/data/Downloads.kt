@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.ConnectivityManager
 import android.os.Environment
 import cn.toside.music.nativeapp.R
 import cn.toside.music.nativeapp.lyrics.Lyrics
@@ -16,6 +17,7 @@ import cn.toside.music.nativeapp.player.AudioStreamCache
 import cn.toside.music.nativeapp.source.PLAYBACK_QUALITIES
 import cn.toside.music.nativeapp.source.SourceAudio
 import cn.toside.music.nativeapp.source.SourceResolutionException
+import cn.toside.music.nativeapp.update.PartialUpdate
 import cn.toside.music.nativeapp.utils.readBounded
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
@@ -53,7 +58,7 @@ internal data class DownloadTask(
 class Downloads(private val context: Context, private val scheduleLyrics: (Context) -> Unit = DownloadLyricsJob::schedule,
     private val scheduleFallback: (Context) -> Unit = DownloadFallbackJob::schedule,
     private val scheduleConversion: (Context) -> Unit = Mp3ConversionJob::schedule) {
-    private val manager = requireNotNull(context.getSystemService(DownloadManager::class.java))
+    private val manager by lazy { requireNotNull(context.getSystemService(DownloadManager::class.java)) }
     private val history = context.getSharedPreferences("music-downloads", Context.MODE_PRIVATE)
     private val files = DownloadFiles(context)
 
@@ -66,6 +71,8 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         val sourceId: String? = null, val sourceName: String? = null, val error: String? = null,
         val conversionInput: Uri? = null,
         val coverStatus: DownloadCoverStatus = DownloadCoverStatus.PENDING, val coverUri: Uri? = null, val coverAttempts: Int = 0,
+        val internal: Boolean = false, val allowMetered: Boolean = false, val resolveInJob: Boolean = false,
+        val address: String? = null, val httpError: Int = 0, val staged: Boolean = false, val resumeAttempts: Int = 0,
     )
     private data class Transfer(
         val id: Long, val title: String, val artist: String, val fileName: String?, val updated: Long,
@@ -73,7 +80,64 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         val directory: String,
     )
 
-    fun enqueue(song: Song, uri: Uri): Long = enqueueFile(song, uri, fileName(song, uri))
+    internal data class QueuedTransfer(val key: String, val song: Song, val quality: String, val address: String?,
+        val excluded: Set<String>, val staged: Boolean)
+
+    internal suspend fun queue(song: Song, quality: String, retryKey: String?, allowMetered: Boolean,
+        prepared: SourceAudio? = null): Boolean = withContext(Dispatchers.IO) {
+        val queued = synchronized(lock) {
+            val record = prepareRecord(song, quality, retryKey, ordered = true, continued = false) ?: return@synchronized null
+            val next = record.copy(allowMetered = allowMetered, resolveInJob = true)
+            (if (prepared == null) next else next.withAddress(prepared)).also {
+                write(it)
+                resolving.add(it.key)
+            }
+        } ?: return@withContext false
+        try {
+            if (exportCached(queued)) scheduleLyrics(context)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            synchronized(lock) { read(queued.key)?.let {
+                write(it.copy(failure = DownloadStatus.FAILED, error = e.localizedMessage?.take(1000)))
+            } }
+            throw e
+        } finally {
+            val needsTransfer = synchronized(lock) {
+                resolving.remove(queued.key)
+                read(queued.key)?.let { it.localBytes == 0L && it.failure == null } == true
+            }
+            if (needsTransfer) MusicDownloadJob.schedule(context, allowMetered)
+        }
+        true
+    }
+
+    private fun prepareRecord(song: Song, quality: String, retryKey: String?, ordered: Boolean, continued: Boolean): Record? {
+        if (retryKey == null) return Record(UUID.randomUUID().toString(), song, quality, System.currentTimeMillis(),
+            ordered = ordered, internal = true, allowMetered = true)
+        val old = read(retryKey) ?: return null
+        if (continued && old.exhausted) return null
+        if (old.key in resolving || old.key in running || old.localBytes > 0 || old.conversionInput != null) return null
+        if (old.internal && old.failure == null) return null
+        val transfer = if (old.internal) null else find(old, transfers(setOfNotNull(old.systemId)))
+        if (transfer != null && transfer.status != DownloadStatus.FAILED && !(old.quality == "mp3" && old.failure != null)) return null
+        transfer?.let { manager.remove(it.id) }
+        old.localUri?.let(files::delete); old.lyricUri?.let(files::delete); old.coverUri?.let(files::delete)
+        if (old.internal) partial(old.key).discard()
+        return old.copy(systemId = null, fileName = null, failure = null, localUri = null, localBytes = 0,
+            lyricStatus = DownloadLyricStatus.PENDING, lyricUri = null, lyricAttempts = 0,
+            coverStatus = DownloadCoverStatus.PENDING, coverUri = null, coverAttempts = 0,
+            internal = true, ordered = ordered, exhausted = false, error = null, address = null, httpError = 0,
+            staged = false, resumeAttempts = 0, attemptedSources = if (continued) old.attemptedSources else emptyList(),
+            sourceId = null, sourceName = null)
+    }
+
+    private fun Record.withAddress(audio: SourceAudio): Record {
+        val uri = Uri.parse(audio.url)
+        validate(uri)
+        return copy(address = audio.url, fileName = fileName(song, uri, quality),
+            attemptedSources = (attemptedSources + audio.attemptedSources + listOfNotNull(audio.sourceId)).distinct(),
+            sourceId = audio.sourceId, sourceName = audio.sourceName, error = null, httpError = 0)
+    }
 
     internal suspend fun start(song: Song, quality: String, retryKey: String? = null,
         resolve: suspend (Song, String) -> String): Boolean =
@@ -125,21 +189,10 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         resolve: suspend (Song, String, Set<String>) -> SourceAudio): Boolean {
         val record = withContext(NonCancellable + Dispatchers.IO) {
             synchronized(lock) {
-                val next = if (retryKey == null) Record(UUID.randomUUID().toString(), song, quality, System.currentTimeMillis(), ordered = ordered) else {
-                    val old = read(retryKey) ?: return@synchronized null
-                    if (continued && old.exhausted) return@synchronized null
-                    if (old.key in resolving) return@synchronized null
-                    if (old.localUri != null && old.localBytes > 0) return@synchronized null
-                    val transfer = if (old.systemId != null || old.fileName != null) find(old, transfers(setOfNotNull(old.systemId))) else null
-                    if (transfer != null && transfer.status != DownloadStatus.FAILED && !(old.quality == "mp3" && old.failure != null)) return@synchronized null
-                    transfer?.let { manager.remove(it.id) }
-                    old.localUri?.let(files::delete); old.lyricUri?.let(files::delete); old.coverUri?.let(files::delete)
-                    old.copy(systemId = null, fileName = null, failure = null, localUri = null, localBytes = 0,
-                        lyricStatus = DownloadLyricStatus.PENDING, lyricUri = null, lyricAttempts = 0,
-                        coverStatus = DownloadCoverStatus.PENDING, coverUri = null, coverAttempts = 0,
-                        ordered = ordered, exhausted = false, error = null,
-                        attemptedSources = if (continued) old.attemptedSources else emptyList(), sourceId = null, sourceName = null)
-                }
+                val legacy = retryKey?.let(::read)?.internal == false
+                val next = prepareRecord(song, quality, retryKey, ordered, continued)
+                    ?.copy(internal = false, resolveInJob = continued && legacy)
+                    ?: return@synchronized null
                 write(next)
                 resolving.add(next.key)
                 next
@@ -161,23 +214,15 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
                 currentCoroutineContext().ensureActive()
                 throw IllegalStateException(e.message, e)
             }
-            val uri = Uri.parse(address.url)
-            validate(uri)
             failure = DownloadStatus.FAILED
             val started = withContext(Dispatchers.IO) {
                 synchronized(lock) {
                     val current = read(record.key) ?: return@synchronized false
-                    // Match the destination on restart if the process stops after enqueue but before saving the system ID.
-                    val prepared = current.copy(fileName = fileName(current.song, uri, current.quality),
-                        attemptedSources = address.attemptedSources, sourceId = address.sourceId, sourceName = address.sourceName)
-                    write(prepared)
-                    val id = enqueueFile(prepared.song, uri, requireNotNull(prepared.fileName), prepared.quality)
-                    try { write(prepared.copy(systemId = id)) }
-                    catch (e: Exception) { manager.remove(id); throw e }
+                    write(current.withAddress(address).copy(internal = true, allowMetered = true))
                     true
                 }
             }
-            if (started) scheduleLyrics(context)
+            if (started) MusicDownloadJob.schedule(context, allowMetered = true)
             return started
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -200,6 +245,7 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
             val records = history.all.keys.mapNotNull(::read).filter { it.ordered && !it.exhausted && it.key !in resolving && it.localBytes == 0L }
             val transfers = transfers(records.mapNotNull { it.systemId }.toSet())
             records.filter { record ->
+                if (record.internal) return@filter !record.resolveInJob && record.failure == DownloadStatus.FAILED
                 val transfer = find(record, transfers)
                 transfer?.status == DownloadStatus.FAILED || transfer == null && record.systemId == null && record.failure == null
             }.map { it.key }
@@ -208,6 +254,122 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
     internal suspend fun retryNextSource(key: String, resolve: suspend (Song, String, Set<String>) -> SourceAudio): Boolean {
         val record = withContext(Dispatchers.IO) { synchronized(lock) { read(key) } } ?: return false
         return startInternal(record.song, record.quality, key, true, true, resolve)
+    }
+
+    internal fun pendingTransfers(allowMetered: Boolean): List<QueuedTransfer> = synchronized(lock) {
+        history.all.keys.mapNotNull(::read).filter { record ->
+            record.internal && record.allowMetered == allowMetered && record.failure == null && record.localBytes == 0L &&
+                record.conversionInput == null && record.key !in resolving
+        }.sortedBy { it.created }.map {
+            QueuedTransfer(it.key, it.song, it.quality, it.address, it.attemptedSources.toSet(), it.staged)
+        }
+    }
+
+    internal fun storeAddress(key: String, song: Song, audio: SourceAudio): String? = synchronized(lock) {
+        val current = read(key) ?: return@synchronized null
+        val next = current.copy(song = song).withAddress(audio)
+        write(next)
+        next.address
+    }
+
+    internal fun failTransfer(key: String, error: Exception, httpError: Int = 0, resolvingLink: Boolean = false) =
+        synchronized(lock) {
+            val current = read(key) ?: return@synchronized
+            val nextSource = !resolvingLink && !current.staged && current.resolveInJob && current.sourceId != null && httpError != 429
+            val failure = when {
+                nextSource -> null
+                resolvingLink -> DownloadStatus.LINK_FAILED
+                else -> DownloadStatus.FAILED
+            }
+            partial(key).discard()
+            write(current.copy(address = null, failure = failure, exhausted = !nextSource && current.resolveInJob,
+                staged = false, resumeAttempts = 0,
+                attemptedSources = (error as? SourceResolutionException)?.attemptedSources ?: current.attemptedSources,
+                httpError = httpError, error = if (httpError > 0) "HTTP $httpError" else error.localizedMessage?.take(1000)))
+        }
+
+    internal fun partial(key: String) = PartialUpdate(File(context.filesDir, "music-transfers/$key"), MAX_TRANSFER_BYTES)
+
+    internal fun retryPartialTransfer(key: String, part: PartialUpdate): Boolean = synchronized(lock) {
+        val current = read(key) ?: return@synchronized false
+        if (current.staged || current.resumeAttempts >= 2 || part.resume(0) == null) return@synchronized false
+        write(current.copy(resumeAttempts = current.resumeAttempts + 1))
+        true
+    }
+
+    internal fun beginTransfer(key: String, cancel: () -> Unit): Boolean = synchronized(lock) {
+        if (read(key) == null || key in running) return@synchronized false
+        running[key] = RunningTransfer(cancel)
+        true
+    }
+
+    internal fun reportProgress(key: String, bytes: Long, total: Long) = synchronized(lock) {
+        running[key]?.let { it.bytes = bytes; it.total = total }
+    }
+
+    internal fun endTransfer(key: String) = synchronized(lock) { running.remove(key); Unit }
+
+    internal fun markStaged(key: String): Boolean = synchronized(lock) {
+        val current = read(key) ?: return@synchronized false
+        write(current.copy(staged = true))
+        true
+    }
+
+    internal suspend fun publishTransfer(key: String, part: PartialUpdate) {
+        val size = part.file.length()
+        check(size > 0) { "下载文件为空" }
+        val record = synchronized(lock) { read(key) } ?: return
+        if (record.quality == "mp3" && record.song.source == "bili") {
+            val queued = synchronized(lock) {
+                val current = read(key) ?: return@synchronized false
+                write(current.copy(conversionInput = Uri.fromFile(part.file), address = null))
+                true
+            }
+            if (queued) scheduleConversion(context)
+            return
+        }
+        val name = requireNotNull(record.fileName)
+        val uri = synchronized(lock) {
+            val current = read(key) ?: return
+            current.localUri?.let(files::delete)
+            files.create(name, mimeType(name)).also { output ->
+                try { write(current.copy(localUri = output)) }
+                catch (e: Exception) { files.delete(output); throw e }
+            }
+        }
+        var complete = false
+        try {
+            part.file.inputStream().use { input ->
+                files.output(uri).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            complete = synchronized(lock) {
+                val current = read(key) ?: return@synchronized false
+                files.publish(uri)
+                write(current.copy(localBytes = size, staged = false, address = null))
+                true
+            }
+            if (complete) {
+                part.directory.deleteRecursively()
+                scheduleLyrics(context)
+            }
+        } finally {
+            if (!complete) synchronized(lock) {
+                read(key)?.let {
+                    if (it.localUri == uri) {
+                        files.delete(uri)
+                        write(it.copy(localUri = null))
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun exportCached(record: Record): Boolean = withContext(Dispatchers.IO) {
@@ -234,7 +396,9 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         } finally {
             if (!complete) withContext(NonCancellable) {
                 files.delete(uri)
-                synchronized(lock) { read(record.key)?.let { write(it.copy(fileName = null, localUri = null, localBytes = 0)) } }
+                synchronized(lock) {
+                    read(record.key)?.let { write(it.copy(fileName = record.fileName, localUri = null, localBytes = 0)) }
+                }
             }
         }
     }
@@ -242,25 +406,41 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
     internal suspend fun list(): List<DownloadTask> = withContext(Dispatchers.IO) {
         synchronized(lock) {
             val records = history.all.keys.mapNotNull(::read)
-            val transfers = transfers(records.mapNotNull { it.systemId }.toSet())
+            val transfers = transfers(records.filterNot { it.internal }.mapNotNull { it.systemId }.toSet())
             val byId = transfers.associateBy { it.id }
             val byFile = transfers.mapNotNull { transfer -> transfer.fileName?.let { it to transfer } }.toMap()
             val claimed = mutableSetOf<Long>()
+            val network = context.getSystemService(ConnectivityManager::class.java)
             val tasks = records.map { record ->
-                val transfer = byId[record.systemId]?.takeIf { it.fileName == null || it.fileName == record.fileName } ?: byFile[record.fileName]
+                val transfer = if (record.internal) null else {
+                    byId[record.systemId]?.takeIf { it.fileName == null || it.fileName == record.fileName } ?: byFile[record.fileName]
+                }
                 transfer?.let { claimed.add(it.id) }
+                val progress = running[record.key]
+                val waiting = when {
+                    network?.activeNetwork == null -> DownloadManager.PAUSED_WAITING_FOR_NETWORK
+                    !record.allowMetered && network.isActiveNetworkMetered -> DownloadManager.PAUSED_QUEUED_FOR_WIFI
+                    record.resumeAttempts > 0 -> DownloadManager.PAUSED_WAITING_TO_RETRY
+                    else -> 0
+                }
                 val status = when {
                     record.localUri != null && record.localBytes > 0 -> DownloadStatus.COMPLETE
+                    record.internal && record.failure != null -> record.failure
                     record.quality == "mp3" && record.failure != null -> record.failure
                     record.conversionInput != null -> DownloadStatus.CONVERTING
                     record.quality == "mp3" && transfer?.status == DownloadStatus.COMPLETE -> DownloadStatus.CONVERTING
                     transfer != null -> transfer.status
-                    record.key in resolving || record.ordered && !record.exhausted && record.systemId == null && record.failure == null -> DownloadStatus.RESOLVING
+                    record.key in resolving -> DownloadStatus.RESOLVING
+                    progress != null -> if (record.address == null) DownloadStatus.RESOLVING else DownloadStatus.RUNNING
+                    record.internal -> if (waiting != 0) DownloadStatus.PAUSED else DownloadStatus.QUEUED
+                    record.ordered && !record.exhausted && record.systemId == null && record.failure == null -> DownloadStatus.RESOLVING
                     else -> record.failure ?: DownloadStatus.INTERRUPTED
                 }
                 record.created to DownloadTask(record.key, record.song, record.quality, status, transfer?.id,
-                    transfer?.bytes ?: record.localBytes, transfer?.total ?: record.localBytes.takeIf { it > 0 } ?: -1,
-                    transfer?.reason ?: 0, transfer?.fileName ?: record.fileName, record.localUri, record.lyricStatus,
+                    transfer?.bytes ?: progress?.bytes ?: record.localBytes,
+                    transfer?.total ?: progress?.total ?: record.localBytes.takeIf { it > 0 } ?: -1,
+                    transfer?.reason ?: if (status == DownloadStatus.PAUSED) waiting else record.httpError,
+                    transfer?.fileName ?: record.fileName, record.localUri, record.lyricStatus,
                     record.lyricUri, transfer?.directory ?: DownloadFiles.RELATIVE_PATH, record.sourceName, record.attemptedSources.size, record.error,
                     isConversion = record.conversionInput != null, coverStatus = record.coverStatus, coverUri = record.coverUri)
             }
@@ -278,11 +458,14 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
             if (task.key.startsWith("system:")) {
                 transfers().firstOrNull { "system:${it.id}" == task.key }?.let { manager.remove(it.id) }
             } else read(task.key)?.let { record ->
-                val systemId = if (record.systemId != null || record.fileName != null) find(record, transfers(setOfNotNull(record.systemId)))?.id else null
+                val systemId = if (record.internal) null else find(record, transfers(setOfNotNull(record.systemId)))?.id
                 systemId?.let { manager.remove(it) }
                 record.localUri?.let(files::delete); record.lyricUri?.let(files::delete); record.coverUri?.let(files::delete)
                 check(history.edit().remove(record.key).commit()) { "无法移除下载任务" }
+                running[record.key]?.cancel?.invoke()
+                if (record.internal) partial(record.key).directory.deleteRecursively()
             }
+            notifyChanged()
         }
     }
 
@@ -302,25 +485,39 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         song
     }
 
-    internal suspend fun playbackUri(song: Song, preferred: String, candidates: List<DownloadTask>? = null): Uri? = withContext(Dispatchers.IO) {
+    internal suspend fun playbackUri(song: Song, preferred: String? = null, candidates: List<DownloadTask>? = null,
+        excluded: Set<Uri> = emptySet()): Uri? = withContext(Dispatchers.IO) {
         val matches = (candidates ?: list()).filter {
             it.status == DownloadStatus.COMPLETE && it.song.source == song.source && it.song.id == song.id
         }
             .sortedWith(compareBy<DownloadTask> { it.quality != preferred }.thenBy {
                 PLAYBACK_QUALITIES.indexOf(it.quality).takeIf { rank -> rank >= 0 } ?: Int.MAX_VALUE
             })
-        for (task in matches) {
-            try {
-                val uri = task.localUri ?: task.systemId?.let(manager::getUriForDownloadedFile) ?: continue
-                val readable = context.contentResolver.openFileDescriptor(uri, "r")?.use {
-                    it.statSize > 0 && (task.total <= 0 || it.statSize >= task.total)
-                } == true
-                if (readable) return@withContext uri
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { }
-        }
-        null
+        matches.firstNotNullOfOrNull { readableUri(it)?.takeUnless(excluded::contains) }
     }
+
+    internal data class Available(val songs: Set<Pair<String, Long>> = emptySet(), val files: Set<Uri> = emptySet())
+
+    internal suspend fun downloadedTracks(): Available = withContext(Dispatchers.IO) {
+        val songs = mutableSetOf<Pair<String, Long>>()
+        val files = mutableSetOf<Uri>()
+        for (task in list()) {
+            if (task.status != DownloadStatus.COMPLETE) continue
+            val uri = readableUri(task) ?: continue
+            songs.add(task.song.source to task.song.id)
+            files.add(uri)
+        }
+        Available(songs, files)
+    }
+
+    private fun readableUri(task: DownloadTask): Uri? = runCatching {
+        val uri = task.localUri ?: task.systemId?.let(manager::getUriForDownloadedFile) ?: return null
+        uri.takeIf {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use {
+                it.statSize > 0 && (task.total <= 0 || it.statSize >= task.total)
+            } == true
+        }
+    }.getOrNull()
 
     internal fun ownsSystemId(id: Long): Boolean = synchronized(lock) { history.all.keys.any { read(it)?.systemId == id } }
 
@@ -440,7 +637,11 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         (it.id == record.systemId && it.fileName == null) || (record.fileName != null && it.fileName == record.fileName)
     }
 
-    private fun transfers(tracked: Set<Long> = emptySet()): List<Transfer> = manager.query(DownloadManager.Query())?.use { cursor ->
+    private fun transfers(tracked: Set<Long> = emptySet()): List<Transfer> = runCatching {
+        legacyTransfers(tracked)
+    }.getOrDefault(emptyList())
+
+    private fun legacyTransfers(tracked: Set<Long>): List<Transfer> = manager.query(DownloadManager.Query())?.use { cursor ->
         fun string(column: String) = cursor.getString(cursor.getColumnIndexOrThrow(column)).orEmpty()
         fun number(column: String) = cursor.getLong(cursor.getColumnIndexOrThrow(column))
         buildList {
@@ -478,7 +679,11 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
             .put("sourceId", record.sourceId).put("sourceName", record.sourceName).put("error", record.error)
             .put("conversionInput", record.conversionInput?.toString())
             .put("coverStatus", record.coverStatus.name).put("coverUri", record.coverUri?.toString()).put("coverAttempts", record.coverAttempts)
+            .put("internal", record.internal).put("allowMetered", record.allowMetered).put("resolveInJob", record.resolveInJob)
+            .put("address", record.address).put("httpError", record.httpError).put("staged", record.staged)
+            .put("resumeAttempts", record.resumeAttempts)
         check(history.edit().putString(record.key, value.toString()).commit()) { "无法保存下载任务" }
+        notifyChanged()
     }
 
     private fun read(key: String): Record? = history.getString(key, null)?.let { value ->
@@ -496,7 +701,11 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
                     sourceId = optional("sourceId"), sourceName = optional("sourceName"), error = optional("error"),
                     conversionInput = optional("conversionInput")?.let(Uri::parse),
                     coverStatus = optional("coverStatus")?.let(DownloadCoverStatus::valueOf) ?: DownloadCoverStatus.PENDING,
-                    coverUri = optional("coverUri")?.let(Uri::parse), coverAttempts = json.optInt("coverAttempts"))
+                    coverUri = optional("coverUri")?.let(Uri::parse), coverAttempts = json.optInt("coverAttempts"),
+                    internal = json.optBoolean("internal"), allowMetered = json.optBoolean("allowMetered"),
+                    resolveInJob = json.optBoolean("resolveInJob"), address = optional("address"),
+                    httpError = json.optInt("httpError"), staged = json.optBoolean("staged"),
+                    resumeAttempts = json.optInt("resumeAttempts"))
         }.getOrNull()
     }
 
@@ -517,17 +726,6 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         return "$base-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.$ext"
     }
 
-    private fun enqueueFile(song: Song, uri: Uri, fileName: String, quality: String? = null): Long {
-        validate(uri)
-        val request = DownloadManager.Request(uri).setTitle(song.title).setDescription(song.artist)
-            .setNotificationVisibility(if(song.source=="bili" && quality == "mp3") DownloadManager.Request.VISIBILITY_VISIBLE else DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        if(song.source=="bili" && quality == "mp3") request.setDestinationInExternalFilesDir(context,Environment.DIRECTORY_DOWNLOADS,"${DownloadFiles.DIRECTORY}/$fileName")
-        else request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,"${DownloadFiles.DIRECTORY}/$fileName")
-        if (song.source == "bili") request.setMimeType("audio/mp4")
-        if(song.source == "bili") cn.toside.music.nativeapp.online.BilibiliApi.audioHeaders.forEach { (name,value) -> request.addRequestHeader(name,value) }
-        return manager.enqueue(request)
-    }
-
     internal suspend fun pendingConversions(): List<String> = list().filter { it.status == DownloadStatus.CONVERTING }.map { it.key }
     internal suspend fun convertMp3(key: String): Boolean = conversionMutex.withLock { withContext(Dispatchers.IO) {
         val record = synchronized(lock) { read(key) } ?: return@withContext false
@@ -540,7 +738,8 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         val name = requireNotNull(record.fileName).substringBeforeLast('.')+".mp3"
         var output: Uri? = null; var saved = false
         try {
-            val expectedDuration = if (record.conversionInput != null) Mp3Transcoder.sourceDurationMs(context, input) else record.song.duration
+            val expectedDuration = if (record.conversionInput != null && !record.internal)
+                Mp3Transcoder.sourceDurationMs(context, input) else record.song.duration
             output = files.create(name,"audio/mpeg")
             files.output(output).use { Mp3Transcoder.convert(context,input,it) }
             currentCoroutineContext().ensureActive()
@@ -554,7 +753,10 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
                 write(current.copy(localUri=output,localBytes=length,fileName=name,systemId=null, song=current.song.copy(duration=duration)))
                 transfer?.let { manager.remove(it.id) }; true
             }
-            if(saved) scheduleLyrics(context)
+            if (saved) {
+                if (record.internal) partial(key).directory.deleteRecursively()
+                scheduleLyrics(context)
+            }
             saved
         } catch(e: CancellationException) { throw e }
         catch(e: Exception) {
@@ -563,12 +765,19 @@ class Downloads(private val context: Context, private val scheduleLyrics: (Conte
         } finally { if(!saved && output!=null) withContext(NonCancellable) { files.delete(output) } }
     } }
 
-    private companion object {
-        val lock = Any()
-        val resolving = mutableSetOf<String>()
-        val lyricMutex = Mutex()
-        val conversionMutex = Mutex()
-        val coverMutex = Mutex()
+    private class RunningTransfer(val cancel: () -> Unit, var bytes: Long = 0, var total: Long = -1)
+
+    companion object {
+        internal const val MAX_TRANSFER_BYTES = 8L * 1024 * 1024 * 1024
+        private val lock = Any()
+        private val resolving = mutableSetOf<String>()
+        private val running = mutableMapOf<String, RunningTransfer>()
+        private val lyricMutex = Mutex()
+        private val conversionMutex = Mutex()
+        private val coverMutex = Mutex()
+        private val revision = MutableStateFlow(0L)
+        internal val changes = revision.asStateFlow()
+        internal fun notifyChanged() { revision.update { it + 1 } }
     }
     private fun mimeType(name: String) = when (name.substringAfterLast('.')) {
         "flac" -> "audio/flac"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"; "aac" -> "audio/aac"; "ogg" -> "audio/ogg"; else -> "audio/mpeg"

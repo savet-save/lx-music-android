@@ -12,6 +12,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PersistableBundle
@@ -61,13 +62,7 @@ class UpdateDownloadJob : JobService() {
             var retry = false
             try {
                 if (network == null) throw NetworkUnavailable()
-                val client = OkHttpClient.Builder().socketFactory(network.socketFactory)
-                    .dns(object : Dns {
-                        override fun lookup(hostname: String): List<InetAddress> = network.getAllByName(hostname).toList()
-                    })
-                    .followSslRedirects(false)
-                    .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
-                val transfer = UpdateTransfer(client)
+                val transfer = UpdateTransfer(downloadClient(network))
                 activeTransfer = transfer
                 withContext(Dispatchers.IO) {
                     transferLock.withLock { download(params, download, transfer) }
@@ -180,3 +175,11 @@ class UpdateDownloadJob : JobService() {
                 }.build()
     }
 }
+
+internal fun downloadClient(network: Network, followSslRedirects: Boolean = false): OkHttpClient =
+    OkHttpClient.Builder().socketFactory(network.socketFactory)
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> = network.getAllByName(hostname).toList()
+        })
+        .followSslRedirects(followSslRedirects)
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()

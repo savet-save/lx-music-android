@@ -52,4 +52,9 @@
     <string name="download_probe_checking">正在检测下载可用性</string>
     <string name="download_probe_available">可以下载</string>
     <string name="download_probe_unavailable">暂时无法下载</string>
+    <string name="music_download_metered_title">使用计费网络下载歌曲？</string>
+    <string name="music_download_wait_unmetered">等待非计费网络</string>
+    <string name="music_download_metered_message">当前网络可能产生流量费用。可以立即下载，也可以等待非计费网络。</string>
+    <string name="song_downloaded_badge">已下载</string>
+    <string name="song_cached_badge">已缓存</string>
 </resources>

@@ -105,7 +105,7 @@ class UpdateTransferTest {
             response(request, 200, apk.copyOf(firstChunk), length = apk.size.toLong(), etag = validator)
         }
         val error = runCatching { first.download(part, url, 32) { _, _ -> } }.exceptionOrNull()
-        assertEquals("Incomplete update", (error as IOException).message)
+        assertEquals("Incomplete download", (error as IOException).message)
     }
 
     private fun assertResumeRequest(request: Request) {

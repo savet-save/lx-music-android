@@ -1,19 +1,15 @@
 package cn.toside.music.nativeapp.data
 
-import android.app.DownloadManager
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.toside.music.nativeapp.DownloadTestScheduler
 import cn.toside.music.nativeapp.MultiSourceAudioServer
 import cn.toside.music.nativeapp.source.SourceAudio
 import cn.toside.music.nativeapp.source.SourceResolutionException
-import cn.toside.music.nativeapp.source.SourceAudioResolver
 import cn.toside.music.nativeapp.source.UserSources
 import cn.toside.music.nativeapp.source.UserSourceLibrary
 import cn.toside.music.nativeapp.utils.PermissionPolicy
@@ -34,24 +30,19 @@ class MultiSourceDownloadsTest {
         PermissionPolicy.downloadWrite(Build.VERSION.SDK_INT)?.let {
             if (target.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED) instrumentation.uiAutomation.grantRuntimePermission(target.packageName, it)
         }
-        val name = "multi-source-downloads-${System.nanoTime()}"
-        val context = object : ContextWrapper(target) {
-            override fun getSharedPreferences(preferences: String, mode: Int) = super.getSharedPreferences(if (preferences == "music-downloads") name else preferences, mode)
-        }
+        val context = target
         val downloads = Downloads(context, {}, {})
         val id = System.nanoTime()
         val song = Song(id, Uri.EMPTY, "Multi source download $id", "test", 12000, "kw", """{"songmid":$id}""")
         try { test(context, downloads, song) }
-        finally { downloads.list().filter { it.song == song }.forEach { downloads.remove(it) }; target.deleteSharedPreferences(name) }
+        finally { downloads.list().filter { it.song == song }.forEach { downloads.remove(it) } }
     }
     private suspend fun waitFor(downloads: Downloads, key: String, desired: DownloadStatus): DownloadTask = withTimeout(90_000) {
-        var scheduler: DownloadTestScheduler? = null
-        var systemId: Long? = null
+        val scheduler = DownloadTestScheduler()
         while (true) {
             val task = downloads.list().single { it.key == key }
             if (task.status == desired) return@withTimeout task
-            if (task.systemId != systemId) { systemId = task.systemId; scheduler = systemId?.let(::DownloadTestScheduler) }
-            if (task.status in setOf(DownloadStatus.QUEUED, DownloadStatus.PAUSED)) scheduler?.onStatus(DownloadManager.STATUS_PENDING)
+            if (task.status == DownloadStatus.QUEUED) scheduler.runIfEligible()
             delay(200)
         }
         error("unreachable")
@@ -73,8 +64,7 @@ class MultiSourceDownloadsTest {
             val task = waitFor(restored, key, DownloadStatus.COMPLETE)
             assertEquals(listOf("320k", "320k"), qualities)
             assertEquals(2, task.sourceAttempts); assertEquals("Second", task.sourceName)
-            val manager = context.getSystemService(DownloadManager::class.java)
-            val bytes = ParcelFileDescriptor.AutoCloseInputStream(manager.openDownloadedFile(task.systemId!!)).use { it.readBytes() }
+            val bytes = context.contentResolver.openInputStream(task.localUri!!)!!.use { it.readBytes() }
             assertArrayEquals(server.bytes, bytes)
             assertTrue(restored.pendingSourceRetries().isEmpty())
         } }
@@ -127,7 +117,7 @@ class MultiSourceDownloadsTest {
             assertFalse(downloads.list().any { it.key == key })
         } }
     }
-    @Test fun systemCompletionBroadcastRunsBackgroundFallbackWithoutManualRetry() = runBlocking {
+    @Test fun internalWorkerRunsBackgroundFallbackWithoutManualRetry() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val sources = UserSources(context)
         val before = sources.catalog()
@@ -146,8 +136,7 @@ class MultiSourceDownloadsTest {
                 sources.import(script); added.add(UserSourceLibrary.metadata(script).id)
             }
             sources.setEnabledOrder(added)
-            val resolver = SourceAudioResolver(sources, { _, _ -> emptyList() }, false)
-            downloads.startWithSources(song, "320k", resolve = resolver::resolve)
+            assertTrue(downloads.queue(song, "320k", null, allowMetered = true))
             val key = downloads.list().single { it.song == song }.key
             val task = waitFor(downloads, key, DownloadStatus.COMPLETE)
             assertEquals(2, task.sourceAttempts)

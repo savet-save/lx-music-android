@@ -1,6 +1,7 @@
 package cn.toside.music.nativeapp.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -42,8 +43,18 @@ internal fun downloadQualityLabel(code: String): String = when (code) {
     else -> if (code.startsWith("aac-")) "AAC / M4A" else code.uppercase(Locale.ROOT)
 }
 
+internal fun showMusicDownloadMeteredDialog(activity: Activity, start: (Boolean) -> Unit): AlertDialog =
+    AlertDialog.Builder(activity)
+        .setTitle(R.string.music_download_metered_title)
+        .setMessage(R.string.music_download_metered_message)
+        .setNeutralButton(android.R.string.cancel, null)
+        .setNegativeButton(R.string.music_download_wait_unmetered) { _, _ -> start(false) }
+        .setPositiveButton(R.string.update_continue_download) { _, _ -> start(true) }
+        .show()
+
 internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPalette, styles: LxStyles,
     parentScope: CoroutineScope, probe: suspend (String, (Int) -> Unit) -> Unit,
+    probeEnabled: Boolean = true,
     dismissed: (Dialog) -> Unit = {},
     selected: (String) -> Unit): Dialog {
     val qualities = runCatching { JSONObject(song.sourceInfo.orEmpty()) }.getOrNull()
@@ -93,7 +104,7 @@ internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPale
             isAllCaps = false; minHeight = styles.dp(48); setPaddingRelative(styles.dp(8), styles.dp(8), styles.dp(80), styles.dp(8))
             setTextColor(blendARGB(palette.foreground, palette.primary, .45f))
             background = styles.touch(styles.selected); backgroundTintList = null; stateListAnimator = null
-            contentDescription = "$text · ${activity.getString(R.string.download_probe_checking)}"
+            contentDescription = if (probeEnabled) "$text · ${activity.getString(R.string.download_probe_checking)}" else text
             setOnClickListener { dialog.dismiss(); selected(code) }
         }
         row.addView(button, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -103,6 +114,7 @@ internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPale
             indeterminateTintList = ColorStateList.valueOf(palette.primary)
             progressBackgroundTintList = ColorStateList.valueOf(palette.divider)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            if (!probeEnabled) visibility = View.GONE
         }
         val result = TextView(activity).apply {
             tag = "download-quality-result-$code"; textSize = 21f; gravity = Gravity.CENTER
@@ -114,7 +126,7 @@ internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPale
             addView(result, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }, FrameLayout.LayoutParams(styles.dp(72), MATCH_PARENT, Gravity.END))
         body.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = styles.dp(8) })
-        work.launch {
+        if (probeEnabled) work.launch {
             val usable = try {
                 permits.withPermit {
                     withTimeout(120_000) {

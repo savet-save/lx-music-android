@@ -868,8 +868,13 @@ class PlaybackSettingsTest {
                     assertEquals(task.localUri, item.uri); assertNull(item.customCacheKey)
                     assertEquals(song, fixture.player.state.value.song)
                     assertEquals("flac24bit", context.getSharedPreferences("player", 0).getString("quality", null))
-                    fixture.player.clearQueue()
                 }
+                invoke(fixture.activity, "showPlaybackQueue")
+                waitFor {
+                    fixture.activity.window.decorView.findViewWithTag<View>("song-storage-badge")?.contentDescription ==
+                        fixture.activity.getString(R.string.song_downloaded_badge)
+                }
+                main { fixture.activity.closePlaybackList(); fixture.player.clearQueue() }
                 // A readable but corrupt downloaded file is preserved; the full cache can still play.
                 DownloadFiles(context).output(task.localUri!!).use { it.write(ByteArray(bytes.size)) }
                 main { fixture.player.play(listOf(song), 0) }
@@ -886,6 +891,12 @@ class PlaybackSettingsTest {
                 main { fixture.player.play(listOf(song), 0) }
                 waitFor { fixture.player.state.value.playing }
                 main { assertEquals(cachedUri, (field(fixture.player, "nativePlayer") as NativeAudioPlayer).engine.currentMediaItem!!.localConfiguration!!.uri) }
+                invoke(fixture.activity, "showPlaybackQueue")
+                waitFor {
+                    fixture.activity.window.decorView.findViewWithTag<View>("song-storage-badge")?.contentDescription ==
+                        fixture.activity.getString(R.string.song_cached_badge)
+                }
+                main { fixture.activity.closePlaybackList() }
             } finally {
                 main { fixture.player.clearQueue() }
                 downloads.list().filter { it.song == song }.forEach { downloads.remove(it) }
@@ -1134,15 +1145,35 @@ class PlaybackSettingsTest {
                 assertNull(cache.cachedUri(AudioStreamCache.key(song, "flac")))
                 assertEquals("flac24bit", context.getSharedPreferences("player", 0).getString("quality", null))
                 main { fixture.player.clearQueue() }
+
+                context.getSharedPreferences("player", 0).edit().putString("quality", "320k").commit()
+                server.requests.clear()
+                main { fixture.player.play(listOf(song), 0) }
+                waitFor { fixture.player.state.value.playing }
+                assertFalse(fixture.player.state.value.usingPlaybackCache)
+                assertEquals(listOf("320k"), server.requests.distinct())
+                val newCache = cache.playbackKey(song, "320k", "320k")
+                assertNotEquals(AudioStreamCache.key(song, "320k"), newCache)
+                waitFor { cache.cachedUri(newCache) != null }
+                main { fixture.player.clearQueue() }
+
+                server.requests.clear()
+                main { fixture.player.play(listOf(song), 0) }
+                waitFor { fixture.player.state.value.playing }
+                assertTrue(fixture.player.state.value.usingPlaybackCache)
+                assertTrue(server.requests.isEmpty())
+                main { fixture.player.clearQueue() }
+
+                context.getSharedPreferences("player", 0).edit().putString("quality", "flac24bit").commit()
                 AppPreferences(context).set("player.autoLowerQuality", false)
                 server.requests.clear()
                 main { fixture.player.play(listOf(song), 0) }
-                waitFor { fixture.player.state.value.error != null }
-                assertFalse(fixture.player.state.value.preparing)
+                waitFor { fixture.player.state.value.playing }
+                assertTrue(fixture.player.state.value.usingPlaybackCache)
                 assertEquals(listOf("flac24bit"), server.requests.distinct())
                 main { fixture.player.clearQueue() }
                 AppPreferences(context).set("player.autoLowerQuality", true)
-                cache.remove(AudioStreamCache.key(song, "320k"))
+                cache.removeSong(AudioStreamCache.key(song, ""))
                 server.failAll = true; server.requests.clear()
                 main { fixture.player.play(listOf(song), 0) }
                 waitFor { fixture.player.state.value.error != null }

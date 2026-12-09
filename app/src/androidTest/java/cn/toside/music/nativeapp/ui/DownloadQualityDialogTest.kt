@@ -1,6 +1,7 @@
 package cn.toside.music.nativeapp.ui
 
 import android.app.Dialog
+import android.content.DialogInterface
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -29,6 +30,20 @@ class DownloadQualityDialogTest {
     private fun await(check: () -> Boolean) {
         repeat(150) { var ready = false; main { ready = check() }; if (ready) return; SystemClock.sleep(50) }
         fail("Timed out waiting for download probes")
+    }
+
+    @Test fun meteredDownloadOffersContinueWaitAndCancel() {
+        val context = instrumentation.targetContext
+        val activity = ForegroundTestActivities.start(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val choices = mutableListOf<Boolean>()
+        try {
+            for (button in listOf(DialogInterface.BUTTON_NEGATIVE, DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEUTRAL)) {
+                main { showMusicDownloadMeteredDialog(activity) { choices.add(it) }.getButton(button).performClick() }
+                instrumentation.waitForIdleSync()
+            }
+            assertEquals(listOf(false, true), choices)
+        } finally { main { activity.finish() } }
     }
 
     @Test fun eachQualityShowsThemedProgressAndResultsAndDismissCancelsPendingWork() = runBlocking {

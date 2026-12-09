@@ -116,6 +116,11 @@ class ChartsFragment : PageFragment() {
         model.ensureLoaded()
         render(model.state.value)
         viewLifecycleOwner.lifecycleScope.launch { viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect(::render) } }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                (requireActivity() as MainActivity).songStorage.collect { adapter?.notifyDataSetChanged() }
+            }
+        }
         if (savedInstanceState?.getBoolean("board-drawer-open") == true) view.post {
             if (boardDrawer?.isAttachedToWindow == true) {
                 chooseBoard(false)
@@ -219,6 +224,7 @@ class ChartsFragment : PageFragment() {
         private val name = styles.label("", 15f)
         private val quality = styles.label("", 10f, palette.primary)
         private val artist = styles.label("", 11f, palette.muted)
+        private val storageBadge = SongStorageBadge(context, palette)
         private val duration = styles.label("", 12f, palette.faint).apply { gravity = Gravity.CENTER }
         private var current: Song? = null
         init {
@@ -228,6 +234,7 @@ class ChartsFragment : PageFragment() {
             val subtitle = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, 0) }
             subtitle.addView(quality, LayoutParams(-2, -2).apply { marginEnd = dp(5) }); subtitle.addView(artist, LayoutParams(0, -2, 1f))
             info.addView(subtitle); addView(info, LayoutParams(0, -2, 1f))
+            addView(storageBadge, LayoutParams(dp(24), dp(24)))
             addView(duration, LayoutParams(dp(44), -2))
             addView(styles.icon(59667, getString(R.string.ui_507e04d42f14), 16f) {}.apply {
                 isFocusable = false
@@ -242,6 +249,7 @@ class ChartsFragment : PageFragment() {
             current = song; tag = "chart-song-${song.source}-${song.id}"
             fun TextView.show(value: String) { if (text.toString() != value) text = value }
             rank.show((position + 1).toString()); name.show(song.title); artist.show(song.artist)
+            storageBadge.bind(song, (requireActivity() as MainActivity).songStorage.value)
             val types = runCatching { JSONObject(song.sourceInfo.orEmpty()).optJSONArray("types") }.getOrNull()
             val available = (0 until (types?.length() ?: 0)).map { types?.optJSONObject(it)?.optString("type") }.toSet()
             val badge = when { "flac24bit" in available -> "24bit"; "flac" in available -> "SQ"; "320k" in available -> "HQ"; else -> "" }

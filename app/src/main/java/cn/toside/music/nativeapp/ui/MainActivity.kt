@@ -134,6 +134,9 @@ class MainActivity : FragmentActivity() {
     private var incomingHandled = false
     private var startupPlayerPending = false
     private var stateJob: Job? = null
+    private var songStorageJob: Job? = null
+    private val mutableSongStorage = MutableStateFlow(SongStorage())
+    internal val songStorage = mutableSongStorage.asStateFlow()
     private var loadJob: Job? = null
     private var suggestionJob: Job? = null
     private var syncService: SyncService? = null
@@ -249,7 +252,6 @@ class MainActivity : FragmentActivity() {
         val conversion: Boolean = false, val address: SourceAudio? = null)
     private var pendingDownload: DownloadRequest? = null
     private var waitingForDownloadSettings = false
-    private var waitingForServiceDownload: DownloadRequest? = null
     private var downloadQualityDialog: Dialog? = null
     private sealed interface AudioAction {
         data object OpenLibrary : AudioAction
@@ -358,7 +360,6 @@ class MainActivity : FragmentActivity() {
                 sourceUpdateNoticeKey = key
             } }
             waitingForServicePlayback?.let { action -> waitingForServicePlayback = null; performAudioAction(action) }
-            waitingForServiceDownload?.let { song -> waitingForServiceDownload = null; downloadSong(song) }
             if (intent.getBooleanExtra("open-player", false)) { intent.removeExtra("open-player"); showPlayerDetails() }
             handleIncomingIntent()
             settingsFragment()?.refreshSources()
@@ -401,7 +402,6 @@ class MainActivity : FragmentActivity() {
         pendingLyricSongId = savedInstanceState?.let { if (it.containsKey("lyricSongId")) it.getLong("lyricSongId") else null }
         pendingLyricSource = savedInstanceState?.getString("lyricSource") ?: "local"
         pendingDownload = savedInstanceState?.getBundle("pendingDownload")?.let(::downloadRequestFromBundle)
-        waitingForServiceDownload = savedInstanceState?.getBundle("waitingForServiceDownload")?.let(::downloadRequestFromBundle)
         waitingForDownloadSettings = savedInstanceState?.getBoolean("waitingForDownloadSettings", false) ?: false
         waitingForDesktopLyricPermission = savedInstanceState?.getBoolean("waitingForDesktopLyricPermission") == true
         pendingAudioAction = savedInstanceState?.getBundle("pendingAudioAction")?.let(::audioActionFromBundle)
@@ -430,6 +430,30 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         if (preferences.bool("common.isAgreePact")) startAppServices()
+        songStorageJob = scope.launch {
+            launch {
+                val downloads = Downloads(applicationContext)
+                Downloads.changes.collectLatest {
+                    delay(100)
+                    try {
+                        val available = downloads.downloadedTracks()
+                        mutableSongStorage.value = mutableSongStorage.value.copy(downloads = available)
+                    }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { }
+                }
+            }
+            launch {
+                AudioStreamCache.changes.collectLatest {
+                    delay(100)
+                    val cached = withContext(Dispatchers.IO) {
+                        runCatching { AudioStreamCache.get(applicationContext).completeTrackKeys() }.getOrDefault(emptySet())
+                    }
+                    mutableSongStorage.value = mutableSongStorage.value.copy(cachedTracks = cached)
+                }
+            }
+            songStorage.collect { (list.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged() }
+        }
     }
     private fun startAppServices() {
         if (bound) return
@@ -446,6 +470,7 @@ class MainActivity : FragmentActivity() {
         platformPopup.dismiss(); playlistActionsPopup.dismiss(); songActionsPopup.dismiss(); choicesPopup.dismiss()
         detailContent?.setPlaying(false)
         stateJob?.cancel()
+        songStorageJob?.cancel()
         lyricJob?.cancel()
         artworkJob?.cancel()
         sourceUpdateJob?.cancel()
@@ -501,7 +526,6 @@ class MainActivity : FragmentActivity() {
         pendingLyricSongId?.let { outState.putLong("lyricSongId", it) }
         outState.putString("lyricSource", pendingLyricSource)
         pendingDownload?.let { outState.putBundle("pendingDownload", downloadRequestToBundle(it)) }
-        waitingForServiceDownload?.let { outState.putBundle("waitingForServiceDownload", downloadRequestToBundle(it)) }
         pendingAudioAction?.let { outState.putBundle("pendingAudioAction", audioActionToBundle(it)) }
         outState.putBoolean("waitingForAudioSettings", waitingForAudioSettings)
         outState.putBoolean("waitingForDownloadSettings", waitingForDownloadSettings)
@@ -2799,6 +2823,7 @@ class MainActivity : FragmentActivity() {
             return
         }
         downloadQualityDialog = showDownloadQuality(this, song, palette, lx, scope,
+            probeEnabled = !onMeteredNetwork(),
             probe = { quality, progress ->
                 val cached = withContext(Dispatchers.IO) { AudioStreamCache.get(applicationContext).completeAudio(song, quality) != null }
                 if (cached) progress(DownloadProbe.MAX_BYTES)
@@ -2854,12 +2879,20 @@ class MainActivity : FragmentActivity() {
             }
             return
         }
-        val player = service ?: run { waitingForServiceDownload = request; return }
+        if (onMeteredNetwork()) {
+            showMusicDownloadMeteredDialog(this) { allowMetered -> queueDownload(request, allowMetered) }
+        } else queueDownload(request, allowMetered = false)
+    }
+
+    private fun onMeteredNetwork(): Boolean {
+        val network = getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+        return network.activeNetwork != null && network.isActiveNetworkMetered
+    }
+
+    private fun queueDownload(request: DownloadRequest, allowMetered: Boolean) {
         scope.launch {
             try {
-                if (Downloads(applicationContext).startWithSources(request.song, request.quality, request.retryKey) { song, quality, excluded ->
-                        request.address?.takeIf { excluded.isEmpty() } ?: player.resolveDownloadAddress(song, quality, excluded)
-                    }) {
+                if (Downloads(applicationContext).queue(request.song, request.quality, request.retryKey, allowMetered, request.address)) {
                     toast(getString(R.string.ui_6b7ce36f8aa9))
                 }
             } catch (e: CancellationException) { throw e }
@@ -3163,6 +3196,8 @@ class MainActivity : FragmentActivity() {
                         setPadding(dp(8), 0, dp(8), 0)
                     }, LinearLayout.LayoutParams(0, -2, 1f))
                 }
+                row.addView(SongStorageBadge(context, palette).apply { bind(song, songStorage.value) },
+                    LinearLayout.LayoutParams(dp(24), dp(24)))
                 row.addView(lx.label(formatTime(song.duration.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()), 12f, palette.faint).apply {
                     gravity = Gravity.CENTER
                     visibility = if (preferences.showDuration) View.VISIBLE else View.GONE
@@ -3182,6 +3217,10 @@ class MainActivity : FragmentActivity() {
     }
     private fun renderPlayer(state: PlayerState) {
         val song = state.song
+        val playingCache = if (state.usingPlaybackCache) song?.let { it.source to it.id } else null
+        if (mutableSongStorage.value.playingCache != playingCache) {
+            mutableSongStorage.value = mutableSongStorage.value.copy(playingCache = playingCache)
+        }
         chartsFragment()?.renderPlayback(song)
         val nextLyricKey = song?.let { "${it.source}:${it.id}" }
         if (highlightedSong != nextLyricKey) {

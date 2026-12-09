@@ -13,11 +13,12 @@ internal class PlaybackStartup(private val log: DiagnosticLog, platform: String,
 
     fun record(event: String) = log.record("source", "playback=$id $event", "INFO")
 
-    fun buffer(origin: String, quality: String) {
+    fun buffer(origin: String, quality: String?) {
         if (finished) return
         val now = SystemClock.elapsedRealtime()
         bufferingAt = now
-        record("buffer origin=$origin quality=$quality sinceStartMs=${now - started}")
+        val selectedQuality = quality?.let { " quality=$it" }.orEmpty()
+        record("buffer origin=$origin$selectedQuality sinceStartMs=${now - started}")
     }
 
     fun bufferFailed() {

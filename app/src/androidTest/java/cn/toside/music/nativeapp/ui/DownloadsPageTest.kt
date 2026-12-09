@@ -3,7 +3,6 @@
 package cn.toside.music.nativeapp.ui
 
 import android.app.Dialog
-import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -171,16 +170,15 @@ class DownloadsPageTest {
             selectFixture("Download success fixture", "if (info.type !== '320k') throw new Error('wrong quality'); return Promise.resolve('http://127.0.0.1:${server.localPort}/track.wav')")
             main { view("downloads-task-${failed.key}").findViewWithTag<View>("downloads-row-primary").performClick() }
             waitFor("retry start") { downloads.list().any { it.key == failed.key && it.status != DownloadStatus.LINK_FAILED } }
-            var scheduler: DownloadTestScheduler? = null
+            val scheduler = DownloadTestScheduler(allowMetered = false)
             waitFor("loopback transfer completion") {
                 val task = downloads.list().single { it.song == song }
-                if (task.systemId != null && scheduler == null) scheduler = DownloadTestScheduler(task.systemId)
-                if (task.status == DownloadStatus.QUEUED) scheduler?.onStatus(DownloadManager.STATUS_PENDING)
-                check(!task.failed) { "Retry ended in ${task.status}, reason ${task.reason}, error ${task.error}, scheduler ${scheduler?.diagnostics}" }
+                if (task.status == DownloadStatus.QUEUED) scheduler.runIfEligible()
+                check(!task.failed) { "Retry ended in ${task.status}, reason ${task.reason}, error ${task.error}, scheduler ${scheduler.diagnostics}" }
                 task.status == DownloadStatus.COMPLETE
             }
             val completed = downloads.list().single { it.song == song }
-            waitFor("automatic lyrics after the system download completes") {
+            waitFor("automatic lyrics after the internal download completes") {
                 val task = downloads.list().single { it.song == song }
                 context.getSystemService(JobScheduler::class.java).allPendingJobs.firstOrNull {
                     it.service.className.endsWith("DownloadLyricsJob")
@@ -193,7 +191,7 @@ class DownloadsPageTest {
             }
             assertEquals(failed.key, completed.key)
             assertEquals(100, completed.percent)
-            // Playing the original online entry must select the completed system download first.
+            // Playing the original online entry must select the completed download first.
             main { player.play(listOf(song), 0) }
             waitFor("online entry uses its completed download") { player.state.value.playing }
             main {
@@ -201,13 +199,14 @@ class DownloadsPageTest {
                 val current = PlaybackService::class.java.getDeclaredField("nativePlayer").apply { isAccessible = true }.get(player)
                     as cn.toside.music.nativeapp.player.NativeAudioPlayer
                 val item = current.engine.currentMediaItem!!.localConfiguration!!
-                assertEquals(context.getSystemService(DownloadManager::class.java).getUriForDownloadedFile(completed.systemId!!), item.uri)
+                assertNull(completed.systemId)
+                assertEquals(completed.localUri, item.uri)
                 assertNull(item.customCacheKey)
             }
             main { view("downloads-filter-COMPLETE").performClick() }
             waitFor("the completed task row") { view("downloads-task-${failed.key}")?.isShown == true }
             main { view("downloads-task-${failed.key}").findViewWithTag<View>("downloads-row-primary").performClick() }
-            waitFor("downloaded WAV playback") { player.state.value.playing && player.state.value.song?.id == -requireNotNull(completed.systemId) }
+            waitFor("downloaded WAV playback") { player.state.value.playing && player.state.value.song?.uri == completed.localUri }
 
             main { activity.navigationController().popBackStack() }
             waitFor("the wide download page to detach") { view("downloads-page")?.isShown != true }
