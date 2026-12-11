@@ -25,6 +25,7 @@ import android.view.WindowManager
 
 internal class DesktopLyricSettings(private val context: Context, name: String = "desktop-lyrics") {
     private val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+    private val themes = NativeThemes(context)
     fun bool(key: String, fallback: Boolean = false) = preferences.getBoolean(key, fallback)
     fun int(key: String, fallback: Int) = preferences.getInt(key, fallback)
     fun set(key: String, value: Boolean) { preferences.edit().putBoolean(key, value).apply() }
@@ -34,12 +35,15 @@ internal class DesktopLyricSettings(private val context: Context, name: String =
         set(value) = set("enabled", value)
     val hasPermission: Boolean get() = Settings.canDrawOverlays(context)
     val isActive: Boolean get() = enabled && hasPermission
+    val highlightColor: Int
+        get() = int("played", FOLLOW_THEME_COLOR).let { if (it == FOLLOW_THEME_COLOR) themes.active().primary else it }
 
     fun resetPosition() { preferences.edit().remove("x").putInt("y", 0).apply() }
 
     companion object {
         const val DEFAULT_ALIGNMENT = 1
-        val DEFAULT_PLAYED_COLOR = Color.rgb(7, 197, 86)
+        const val FOLLOW_THEME_COLOR = Color.TRANSPARENT
+        val GREEN_COLOR = Color.rgb(7, 197, 86)
     }
 }
 
@@ -117,7 +121,7 @@ internal class DesktopLyrics(private val context: Context, private val playbackP
         if (target.maxLines != maxLines) target.maxLines = maxLines
         target.setShadowLayer(3f, 1f, 1f, settings.int("shadow", Color.BLACK))
         val unplayed = settings.int("unplayed", Color.WHITE)
-        val played = settings.int("played", DesktopLyricSettings.DEFAULT_PLAYED_COLOR)
+        val played = settings.highlightColor
         target.setTextColor(played)
         val offset = offsets.get(song)
         val position = LyricTiming.lyricPosition(state.position.toLong(), offset)

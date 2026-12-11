@@ -43,6 +43,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -373,8 +374,10 @@ class PlaybackService : Service() {
             preferBilibiliSubtitles = preferSubtitles
             if (state.value.song?.source == "bili") reloadLyrics()
         }
-        desktopLyrics.render(state.value, lyricState.value); publish()
+        refreshDesktopLyricAppearance()
+        publish()
     }
+    internal fun refreshDesktopLyricAppearance() = desktopLyrics.render(state.value, lyricState.value)
     internal fun refreshPreferences() {
         if (!preferences.handleAudioFocus) {
             resumeOnFocus = false
@@ -1274,6 +1277,11 @@ class PlaybackService : Service() {
             .addAction(android.R.drawable.ic_media_next, strings.getString(R.string.ui_486e42475adb), command(ACTION_NEXT, 3))
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2)).build()
     }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshDesktopLyricAppearance()
+    }
+
     override fun onDestroy() {
         savePlaybackPosition()
         resetPrefetch()

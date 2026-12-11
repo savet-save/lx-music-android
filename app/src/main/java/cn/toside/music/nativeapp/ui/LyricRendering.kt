@@ -18,6 +18,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.UpdateAppearance
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import cn.toside.music.nativeapp.lyrics.LyricHighlightTiming
 import cn.toside.music.nativeapp.lyrics.LyricLine
 import cn.toside.music.nativeapp.player.PlayerSettings
@@ -35,6 +36,15 @@ internal class LyricTextView(context: Context) : TextView(context) {
     private var livePosition: (() -> Long)? = null
     private val selection = Path()
     private val bounds = RectF()
+    private var drawingShadow = false
+    private val shadowPass = object : CharacterStyle(), UpdateAppearance {
+        override fun updateDrawState(paint: TextPaint) {
+            if (drawingShadow) {
+                paint.shader = null
+                paint.color = Color.TRANSPARENT
+            }
+        }
+    }
 
     fun showPlain(value: String, restart: Boolean = false) {
         active = null
@@ -54,10 +64,11 @@ internal class LyricTextView(context: Context) : TextView(context) {
             previous.played != played || !TextUtils.equals(text, value)) {
             active = TimedText(line, unplayed, played)
             val buffer = SpannableString(value)
-            buffer.setSpan(ForegroundColorSpan(unplayed), 0, line.text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            buffer.setSpan(ForegroundColorSpan(unplayed), 0, line.text.length, COLOR_SPAN_FLAGS)
             if (value.length > line.text.length) {
                 buffer.setSpan(RelativeSizeSpan(0.8f), line.text.length, value.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
+            buffer.setSpan(shadowPass, 0, value.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             setText(buffer, BufferType.SPANNABLE)
         }
         this.position = position
@@ -67,20 +78,41 @@ internal class LyricTextView(context: Context) : TextView(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        updateHighlight(livePosition?.invoke() ?: position)
-        super.onDraw(canvas)
+        val sweeping = updateHighlight(livePosition?.invoke() ?: position)
+        val color = shadowColor
+        val radius = shadowRadius
+        if (sweeping && radius > 0f && Color.alpha(color) != 0) {
+            val dx = shadowDx
+            val dy = shadowDy
+            // A non-opaque shadow uses its own alpha even when the foreground paint is transparent.
+            val shadowOnlyColor = ColorUtils.setAlphaComponent(color, minOf(254, Color.alpha(color)))
+            drawingShadow = true
+            try {
+                paint.setShadowLayer(radius, dx, dy, shadowOnlyColor)
+                super.onDraw(canvas)
+                drawingShadow = false
+                paint.clearShadowLayer()
+                super.onDraw(canvas)
+            } finally {
+                drawingShadow = false
+                paint.setShadowLayer(radius, dx, dy, color)
+            }
+        } else {
+            super.onDraw(canvas)
+        }
         if (livePosition != null) postInvalidateOnAnimation()
     }
 
-    private fun updateHighlight(position: Long) {
-        val current = active ?: return
-        val buffer = text as? Spannable ?: return
+    private fun updateHighlight(position: Long): Boolean {
+        val current = active ?: return false
+        val buffer = text as? Spannable ?: return false
         val highlight = current.timing.at(position)
         buffer.updateRange(current.completed, 0, highlight.completedEnd)
         buffer.updateRange(current.sweeping, highlight.completedEnd, highlight.sweepingEnd)
-        if (highlight.fraction > 0f) {
-            current.sweeping.moveTo(sweepBoundary(highlight.completedEnd, highlight.sweepingEnd, highlight.fraction))
-        }
+        val boundary = if (highlight.fraction > 0f)
+            sweepBoundary(highlight.completedEnd, highlight.sweepingEnd, highlight.fraction) else null
+        current.sweeping.moveTo(boundary)
+        return boundary != null
     }
 
     private fun sweepBoundary(start: Int, end: Int, fraction: Float): Float? {
@@ -103,7 +135,7 @@ internal class LyricTextView(context: Context) : TextView(context) {
         if (start == end) {
             if (getSpanStart(span) >= 0) removeSpan(span)
         } else if (getSpanStart(span) != start || getSpanEnd(span) != end) {
-            setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(span, start, end, COLOR_SPAN_FLAGS)
         }
     }
 
@@ -134,5 +166,10 @@ internal class LyricTextView(context: Context) : TextView(context) {
                 paint.shader = gradient
             }
         }
+    }
+
+    private companion object {
+        // Apply lyric colors before the span that suppresses foreground paint for the shadow pass.
+        const val COLOR_SPAN_FLAGS = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE or (1 shl Spanned.SPAN_PRIORITY_SHIFT)
     }
 }

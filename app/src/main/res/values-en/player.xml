@@ -3,6 +3,7 @@
     <string name="player_hide_lyrics">Hide lyrics</string>
     <string name="desktop_lyrics_disable">Disable desktop lyrics</string>
     <string name="desktop_lyrics_permission_required">Allow display over other apps in system settings</string>
+    <string name="desktop_lyrics_follow_theme">Follow theme</string>
     <string name="player_metadata_title">Track: %1$s</string>
     <string name="player_metadata_artist">Artist: %1$s</string>
     <string name="player_metadata_album">Album: %1$s</string>

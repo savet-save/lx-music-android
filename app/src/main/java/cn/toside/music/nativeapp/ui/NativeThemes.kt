@@ -23,6 +23,14 @@ import org.json.JSONArray
 
 internal data class NativeTheme(val id: String, val name: String, val dark: Boolean, val primary: Int, val background: Int, val image: String)
 internal class NativeThemes(private val context: Context) {
+    private val settings = AppPreferences(context)
+    private val themes by lazy {
+        val array = context.assets.open("themes/themes.json").use { JSONArray(it.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")) }
+        (0 until array.length()).map { i -> array.getJSONObject(i).let {
+            NativeTheme(it.getString("id"), it.getString("name"), it.getBoolean("dark"), color(it.getString("primary")), color(it.getString("background")), it.optString("image"))
+        } }
+    }
+
     fun name(theme: NativeTheme): String = context.getString(when (theme.id) {
         "green" -> R.string.theme_green; "blue" -> R.string.theme_blue; "blue_plus" -> R.string.theme_blue_plus
         "orange" -> R.string.theme_orange; "brown" -> R.string.theme_brown; "red" -> R.string.theme_red; "pink" -> R.string.theme_pink
@@ -30,18 +38,12 @@ internal class NativeThemes(private val context: Context) {
         "black" -> R.string.theme_black; "mid_autumn" -> R.string.theme_mid_autumn; "naruto" -> R.string.theme_naruto
         "china_ink" -> R.string.theme_china_ink; else -> R.string.theme_happy_new_year
     })
-    fun all(): List<NativeTheme> {
-        val array = context.assets.open("themes/themes.json").use { JSONArray(it.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")) }
-        return (0 until array.length()).map { i -> array.getJSONObject(i).let {
-            NativeTheme(it.getString("id"), it.getString("name"), it.getBoolean("dark"), color(it.getString("primary")), color(it.getString("background")), it.optString("image"))
-        } }
-    }
+    fun all(): List<NativeTheme> = themes
     fun active(): NativeTheme {
-        val settings = AppPreferences(context)
         val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val id = if (settings.bool("common.isAutoTheme")) settings.string(if (night) "theme.darkId" else "theme.lightId", if (night) "black" else "green")
             else settings.string("theme.id", "green")
-        return all().firstOrNull { it.id == id } ?: all().first()
+        return themes.firstOrNull { it.id == id } ?: themes.first()
     }
     companion object {
         internal fun color(value: String): Int {

@@ -3,6 +3,7 @@
     <string name="player_hide_lyrics">隐藏歌词</string>
     <string name="desktop_lyrics_disable">关闭桌面歌词</string>
     <string name="desktop_lyrics_permission_required">请在系统设置中授予悬浮窗权限</string>
+    <string name="desktop_lyrics_follow_theme">跟随主题</string>
     <string name="player_metadata_title">歌曲名：%1$s</string>
     <string name="player_metadata_artist">艺术家：%1$s</string>
     <string name="player_metadata_album">专辑名：%1$s</string>

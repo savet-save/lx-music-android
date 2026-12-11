@@ -50,6 +50,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Picture
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaMetadata
@@ -1635,6 +1636,80 @@ class PlaybackSettingsTest {
             view.showTimed(line, settings, 500, Color.RED, Color.GREEN)
             assertEquals(played, lyricPixels(view, Color.GREEN))
             assertSame(buffer, view.text)
+        }
+    }
+
+    @Test fun lyricSweepKeepsTheConfiguredShadowDuringTheTransition() {
+        main {
+            val line = LyricLine(0, "H", listOf(LyricWord(0, 1000, 0, 1)))
+            val settings = PlayerSettings(context, "lyric-sweep-shadow-test")
+            val view = LyricTextView(context).apply {
+                textSize = 56f
+                layoutParams = ViewGroup.LayoutParams(320, ViewGroup.LayoutParams.WRAP_CONTENT)
+                setPadding(16, 16, 16, 16)
+                setShadowLayer(3f, 1f, 1f, Color.BLUE)
+            }
+            view.showTimed(line, settings, 0, Color.RED, Color.GREEN)
+            view.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+
+            fun pixelsAt(position: Long): IntArray {
+                view.showTimed(line, settings, position, Color.RED, Color.GREEN)
+                val picture = Picture().apply {
+                    view.draw(beginRecording(view.width, view.height))
+                    endRecording()
+                }
+                val rendered = Bitmap.createBitmap(picture)
+                val bitmap = checkNotNull(rendered.copy(Bitmap.Config.ARGB_8888, false))
+                try {
+                    return IntArray(view.width * view.height).also {
+                        bitmap.getPixels(it, 0, view.width, 0, 0, view.width, view.height)
+                    }
+                } finally {
+                    bitmap.recycle()
+                    rendered.recycle()
+                }
+            }
+
+            fun blueShadow(pixels: IntArray) = pixels.sumOf { pixel ->
+                if (Color.blue(pixel) > 2 * maxOf(Color.red(pixel), Color.green(pixel))) Color.alpha(pixel) else 0
+            }
+            val before = blueShadow(pixelsAt(0))
+            val halfway = pixelsAt(500)
+            val during = blueShadow(halfway)
+            val after = blueShadow(pixelsAt(1000))
+            assertTrue("Expected a visible blue shadow before and after the sweep: $before, $after", before > 0 && after > 0)
+            assertTrue("The same blue shadow should remain halfway through the sweep: before=$before, during=$during, after=$after",
+                during >= minOf(before, after) * .95f && during <= maxOf(before, after) * 1.05f)
+            assertTrue("The foreground must still include both gradient colors",
+                halfway.any { Color.alpha(it) > 200 && Color.green(it) > 200 } &&
+                    halfway.any { Color.alpha(it) > 200 && Color.red(it) > 200 })
+        }
+    }
+
+    @Test fun desktopLyricHighlightFollowsTheActiveThemeAndKeepsExplicitColors() {
+        val appSettings = context.getSharedPreferences("app-settings", Context.MODE_PRIVATE)
+        val previousTheme = appSettings.getString("theme.id", null)
+        val previousAutoTheme = appSettings.all["common.isAutoTheme"] as? Boolean
+        val name = "desktop-lyric-highlight-theme-test"
+        try {
+            val colors = NativeThemes(context).all().associate { it.id to it.primary }
+            val desktop = DesktopLyricSettings(context, name)
+            appSettings.edit().putBoolean("common.isAutoTheme", false).putString("theme.id", "blue").commit()
+            assertEquals(colors.getValue("blue"), desktop.highlightColor)
+            appSettings.edit().putString("theme.id", "red").commit()
+            assertEquals(colors.getValue("red"), desktop.highlightColor)
+            desktop.set("played", Color.YELLOW)
+            assertEquals(Color.YELLOW, desktop.highlightColor)
+            desktop.set("played", DesktopLyricSettings.FOLLOW_THEME_COLOR)
+            assertEquals(colors.getValue("red"), desktop.highlightColor)
+        } finally {
+            appSettings.edit().apply {
+                if (previousTheme == null) remove("theme.id") else putString("theme.id", previousTheme)
+                if (previousAutoTheme == null) remove("common.isAutoTheme") else putBoolean("common.isAutoTheme", previousAutoTheme)
+            }.commit()
+            context.deleteSharedPreferences(name)
         }
     }
 

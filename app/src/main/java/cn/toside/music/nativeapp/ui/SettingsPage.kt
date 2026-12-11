@@ -364,11 +364,12 @@ internal class SettingsPage(
             listOf(DesktopLyricSettings.DEFAULT_ALIGNMENT, 0, 2), DesktopLyricSettings.DEFAULT_ALIGNMENT)
         desktopChoice(R.string.ui_128f6e763147, "vertical",
             listOf(R.string.ui_6f2a4a02e60e, R.string.ui_4cc3885c182e, R.string.ui_3f049887991b), listOf(0, 1, 2), 0)
-        val colors = listOf(Color.WHITE, DesktopLyricSettings.DEFAULT_PLAYED_COLOR, Color.CYAN, Color.RED, Color.BLACK, Color.YELLOW)
+        val colors = listOf(Color.WHITE, DesktopLyricSettings.GREEN_COLOR, Color.CYAN, Color.RED, Color.BLACK, Color.YELLOW)
         val colorLabels = listOf(R.string.ui_f56e7eff58bf, R.string.ui_30c83dc25b12, R.string.ui_67035e6b7f82,
             R.string.ui_789f61dbfcc7, R.string.ui_ed7d2c54184b, R.string.ui_d451c07d739b)
         desktopChoice(R.string.ui_6f6364983f72, "unplayed", colorLabels, colors, Color.WHITE)
-        desktopChoice(R.string.ui_5b4844acaf2f, "played", colorLabels, colors, DesktopLyricSettings.DEFAULT_PLAYED_COLOR)
+        desktopChoice(R.string.ui_5b4844acaf2f, "played", listOf(R.string.desktop_lyrics_follow_theme) + colorLabels,
+            listOf(DesktopLyricSettings.FOLLOW_THEME_COLOR) + colors, DesktopLyricSettings.FOLLOW_THEME_COLOR)
         desktopChoice(R.string.ui_2b40dbdb39f9, "shadow", colorLabels, colors, Color.BLACK)
         note(text(R.string.ui_d874760c91f0))
         action(text(R.string.ui_8143c43db805)) {

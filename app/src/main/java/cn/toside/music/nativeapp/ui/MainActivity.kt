@@ -1916,6 +1916,7 @@ class MainActivity : FragmentActivity() {
         status.text = previousStatus; loadMore.visibility = moreVisibility; updateSearchChrome()
         service?.state?.value?.let(::renderPlayer); updateArtwork()
         settingsFragment()?.applyTheme()
+        service?.refreshDesktopLyricAppearance()
         (navigationHost()?.childFragmentManager?.primaryNavigationFragment as? ListeningStatsFragment)?.applyTheme()
         ScreenInsets.styleSystemBars(window, theme.dark)
         if (Build.VERSION.SDK_INT >= 30) {
