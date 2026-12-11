@@ -9,6 +9,8 @@
     <string name="playlist_close_picker">關閉歌單列表</string>
     <string name="playlist_switch">切換歌單</string>
     <string name="playlist_open">開啟</string>
+    <string name="playlist_save_local">儲存為本機清單</string>
+    <string name="playlist_save_local_hint">將完整歌單儲存到「我的清單」。</string>
     <string name="playlist_link_source_hint">輸入歌單編號後，在下一步選擇音源。</string>
     <string name="playlist_category">歌單分類</string>
     <string name="playlist_retry">重試</string>

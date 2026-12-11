@@ -10,6 +10,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -53,6 +55,18 @@ internal class PlayerDetailContent(
         styles.icon(code, context.getString(name), size, click).apply {
             includeFontPadding = false; tooltipText = contentDescription
         }
+    private fun imageIcon(drawable: Int, name: Int, color: Int, click: () -> Unit) =
+        ImageButton(context).apply {
+            setImageResource(drawable)
+            imageTintList = ColorStateList.valueOf(color)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(0, 0, 0, 0)
+            background = styles.touch()
+            contentDescription = context.getString(name)
+            tooltipText = contentDescription
+            isFocusable = true
+            setOnClickListener { click() }
+        }
 
     val title = label(19f).apply { tag = "player-title" }
     val artist = label(14f, palette.muted).apply { tag = "player-artist" }
@@ -78,7 +92,10 @@ internal class PlayerDetailContent(
         tag = "player-play"; setTextColor(palette.primary)
     }
     val mode = icon(59649, R.string.player_play_mode, 24f, actions.mode).apply { tag = "player-mode" }
-    val collect = icon(59670, R.string.ui_cc143006b20d, 25f, actions.collect).apply { tag = "player-collect" }
+    private val collect = imageIcon(R.drawable.ic_favorite_outline, R.string.ui_cc143006b20d, palette.muted, actions.collect).apply {
+        tag = "player-collect"
+        isEnabled = false
+    }
     val comments = icon(59672, R.string.ui_07f73642e525, 24f, actions.comments).apply { tag = "player-comments" }
     val elapsed = label(16f, palette.muted).apply { tag = "player-elapsed" }
     val duration = label(16f, palette.muted).apply { tag = "player-duration"; gravity = Gravity.END or Gravity.CENTER_VERTICAL }
@@ -120,15 +137,9 @@ internal class PlayerDetailContent(
             visibility = if (adaptive.splitPlayer) View.INVISIBLE else View.VISIBLE
         }
         header.addView(heading, LayoutParams(0, -1, 1f))
-        header.addView(styles.label(context.getString(R.string.karaoke_title), 13f, palette.primary).apply {
+        header.addView(imageIcon(R.drawable.ic_karaoke_mic, R.string.karaoke_title, palette.primary, actions.karaoke).apply {
             tag = "player-karaoke"
-            gravity = Gravity.CENTER
-            minWidth = dp(48)
-            setPadding(dp(8), 0, dp(8), 0)
-            background = styles.touch()
-            isFocusable = true
-            setOnClickListener { actions.karaoke() }
-        }, LayoutParams(-2, dp(48)))
+        }, LayoutParams(dp(48), dp(48)))
         val queue = icon(59680, R.string.ui_f01b6815d826, 24f, actions.queue).apply { tag = "player-queue" }
         if (!adaptive.splitPlayer) header.addView(queue, LayoutParams(dp(48), dp(48)))
         val more = icon(59667, R.string.ui_38844b135cf7, 24f) {}.apply {
@@ -156,8 +167,10 @@ internal class PlayerDetailContent(
         val toolViews = if (adaptive.splitPlayer) listOf(desktopLyricToggle, queue, comments, mode, collect)
             else listOf(desktopLyricToggle, collect, mode, comments)
         toolViews.forEach { view ->
-            if (adaptive.splitPlayer) view.textSize = 17f
-            view.setTextColor(palette.muted)
+            if (view is TextView) {
+                if (adaptive.splitPlayer) view.textSize = 17f
+                view.setTextColor(palette.muted)
+            }
             tools.addView(view, LayoutParams(0, -1, 1f))
         }
         val footer = PlayerFooter(context, adaptive, seek, elapsed, duration, time,
@@ -165,9 +178,13 @@ internal class PlayerDetailContent(
         addView(footer, LayoutParams(-1, dp(if (adaptive.splitPlayer) 88 else if (adaptive.compactPlayer) 136 else 184)))
     }
 
-    fun renderSong(song: Song?) {
-        if (song == renderedSong && title.text.isNotEmpty()) return
-        if (song?.id != renderedSong?.id || song?.source != renderedSong?.source) record.resetTrack()
+    fun renderSong(song: Song?): Boolean {
+        if (song == renderedSong && title.text.isNotEmpty()) return false
+        val trackChanged = song?.id != renderedSong?.id || song?.source != renderedSong?.source
+        if (trackChanged) {
+            record.resetTrack()
+            showCollected(false)
+        }
         renderedSong = song
         title.text = song?.title ?: context.getString(R.string.ui_f518674b61f6)
         artist.text = song?.artist.orEmpty()
@@ -180,6 +197,14 @@ internal class PlayerDetailContent(
         collect.isEnabled = song != null
         comments.isEnabled = song != null && song.source != "local"
         comments.alpha = if (comments.isEnabled) 1f else .4f
+        return trackChanged
+    }
+
+    fun showCollected(favorite: Boolean) {
+        if (collect.isSelected == favorite) return
+        collect.isSelected = favorite
+        collect.setImageResource(if (favorite) R.drawable.ic_favorite_filled else R.drawable.ic_favorite_outline)
+        collect.imageTintList = ColorStateList.valueOf(if (favorite) palette.primary else palette.muted)
     }
 
     fun setPlaying(playing: Boolean) = record.setPlaying(playing)

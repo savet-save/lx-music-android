@@ -253,25 +253,26 @@ class Playlists(context: Context, name: String = "playlists.db") : SQLiteOpenHel
                 }
             }
     }
-    suspend fun add(id: Long, song: Song): Boolean = withContext(Dispatchers.IO) {
-        localMutationGate.withLock {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            val top = preferences.addAtTop
-            val position = db.rawQuery(if (top) "SELECT COALESCE(MIN(position), 1) - 1 FROM songs WHERE playlist_id = ?" else "SELECT COALESCE(MAX(position), -1) + 1 FROM songs WHERE playlist_id = ?", arrayOf(id.toString()))
-                .use { c -> c.moveToFirst(); c.getLong(0) }
-            val inserted = insertSong(db, id, song, position)
-            if (inserted && tracking(db)) {
-                val syncId = findSyncId(db, id) ?: error("歌单不存在")
-                val data = JSONObject().put("id", syncId).put("musicInfos", JSONArray().put(outboxSong(song)))
-                    .put("addMusicLocationType", if (top) "top" else "bottom")
-                enqueue(db, JSONObject().put("action", "list_music_add").put("data", data))
-            }
-            db.setTransactionSuccessful()
-            inserted
-        } finally { db.endTransaction(); notifyLocalChanged() }
+    suspend fun add(id: Long, song: Song): Boolean = localEdit { db ->
+        val top = preferences.addAtTop
+        addSong(db, id, song, insertionPosition(db, id, top), top)
+    }
+
+    private fun insertionPosition(db: SQLiteDatabase, id: Long, top: Boolean): Long {
+        val position = if (top) "COALESCE(MIN(position), 1) - 1" else "COALESCE(MAX(position), -1) + 1"
+        return db.rawQuery("SELECT $position FROM songs WHERE playlist_id = ?", arrayOf(id.toString()))
+            .use { row -> row.moveToFirst(); row.getLong(0) }
+    }
+
+    private fun addSong(db: SQLiteDatabase, id: Long, song: Song, position: Long, top: Boolean): Boolean {
+        val inserted = insertSong(db, id, song, position)
+        if (inserted && tracking(db)) {
+            val syncId = findSyncId(db, id) ?: error("歌单不存在")
+            val data = JSONObject().put("id", syncId).put("musicInfos", JSONArray().put(outboxSong(song)))
+                .put("addMusicLocationType", if (top) "top" else "bottom")
+            enqueue(db, JSONObject().put("action", "list_music_add").put("data", data))
         }
+        return inserted
     }
     suspend fun remove(id: Long, song: Song): Int = withContext(Dispatchers.IO) {
         localMutationGate.withLock {
@@ -344,11 +345,41 @@ class Playlists(context: Context, name: String = "playlists.db") : SQLiteOpenHel
             row.getLong(0)
         }
     }
-    internal suspend fun trialList(): Long = withContext(Dispatchers.IO) {
-        readableDatabase.rawQuery("SELECT id FROM playlists WHERE sync_id = 'default'", null).use { row ->
+    internal suspend fun trialList(): Long = withContext(Dispatchers.IO) { trialListId(readableDatabase) }
+    private fun trialListId(db: SQLiteDatabase): Long =
+        db.rawQuery("SELECT id FROM playlists WHERE sync_id = 'default'", null).use { row ->
             check(row.moveToFirst()) { "内置试听列表不存在" }
             row.getLong(0)
         }
+
+    internal suspend fun isFavorite(song: Song): Boolean = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM songs JOIN playlists ON playlists.id = songs.playlist_id WHERE sync_id = 'love' AND songs.source = ? AND media_id = ?",
+            arrayOf(song.source, song.id.toString()),
+        ).use { it.moveToFirst() }
+    }
+
+    internal suspend fun promoteTrialSong(song: Song): List<Song> = localEdit { db ->
+        val id = trialListId(db)
+        val entries = rows(db, id).toMutableList()
+        val index = entries.indexOfFirst { it.song.source == song.source && it.song.id == song.id }
+        if (index == 0) return@localEdit entries.map { it.song }
+        val position = insertionPosition(db, id, top = true)
+        val promoted = if (index < 0) {
+            check(addSong(db, id, song, position, top = true))
+            song
+        } else {
+            val entry = entries.removeAt(index)
+            db.execSQL("UPDATE songs SET position = ? WHERE playlist_id = ? AND source = ? AND media_id = ?",
+                arrayOf<Any>(position, id, song.source, song.id))
+            if (tracking(db)) {
+                val data = JSONObject().put("listId", "default").put("position", 0)
+                    .put("musicInfos", JSONArray().put(eventSong(entry)))
+                enqueue(db, JSONObject().put("action", "list_music_update_position").put("data", data))
+            }
+            entry.song
+        }
+        listOf(promoted) + entries.map { it.song }
     }
     internal suspend fun replaceSongs(id: Long, songs: List<Song>) = localEdit { db -> overwriteSongs(db, id, songs) }
     internal suspend fun restoreBackup(lists: List<ImportedList>): Int = localEdit { db ->

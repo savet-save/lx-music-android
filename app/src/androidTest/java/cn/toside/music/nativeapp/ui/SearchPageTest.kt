@@ -15,6 +15,7 @@ import android.view.inspector.WindowInspector
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.GridView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.Switch
 import android.graphics.drawable.BitmapDrawable
@@ -120,6 +121,137 @@ class SearchPageTest {
         }
         fail(message)
     }
+
+    @Test fun playingSearchResultsPromotesTheTrialQueueAndUpdatesTheFavoriteIcon() = runBlocking {
+        val context = instrumentation.targetContext
+        val base = System.nanoTime()
+        val songs = (1..3).map { offset ->
+            val id = base + offset
+            Song(id, Uri.EMPTY, "Trial song $offset", "Artist", 60_000, "kw", """{"songmid":"$id"}""")
+        }
+        val catalog = SearchCatalog(songSearch = { _, _, _ -> songs })
+        Playlists(context).use { lists ->
+            val trial = lists.trialList()
+            val favorites = lists.loveList()
+            val existing = lists.songs(trial)
+            try {
+                Fixture(catalog, overrides = mapOf("list.addMusicLocationType" to "bottom")).use { fixture ->
+                    val activity = fixture.activity
+                    instrumentation.runOnMainSync {
+                        (field(activity, "search") as EditText).setText("trial queue fixture")
+                        submit(activity)
+                    }
+                    waitForSearch(activity)
+                    awaitUi { (field(activity, "list") as ListView).count == songs.size && activity.settingsPlayer() != null }
+                    fun play(position: Int, order: List<Song>) {
+                        instrumentation.runOnMainSync {
+                            val list = field(activity, "list") as ListView
+                            assertTrue(list.performItemClick(list.getChildAt(position), position, list.adapter.getItemId(position)))
+                        }
+                        awaitUi("Playback queue must match the trial list") {
+                            activity.settingsPlayer()?.queueState?.value?.songs == order + existing
+                        }
+                    }
+                    play(0, listOf(songs[0]))
+                    play(1, listOf(songs[1], songs[0]))
+                    play(0, listOf(songs[0], songs[1]))
+                    assertEquals(listOf(songs[0], songs[1]) + existing, lists.songs(trial))
+
+                    instrumentation.runOnMainSync { invoke(activity, "showPlayerDetails") }
+                    fun heart() = activity.playerFragment()?.view?.findViewWithTag<ImageButton>("player-collect")
+                    awaitUi { heart()?.isEnabled == true }
+                    instrumentation.runOnMainSync {
+                        val karaoke = activity.playerFragment()!!.requireView().findViewWithTag<ImageButton>("player-karaoke")
+                        assertNotNull(karaoke.drawable)
+                        assertEquals(activity.getString(R.string.karaoke_title), karaoke.contentDescription)
+                        assertFalse(heart()!!.isSelected)
+                    }
+                    assertTrue(lists.add(favorites, songs[0]))
+                    awaitUi { heart()?.isSelected == true }
+                    instrumentation.runOnMainSync {
+                        assertEquals(NativeThemes(activity).active().primary, heart()!!.imageTintList!!.defaultColor)
+                    }
+                    lists.remove(favorites, songs[0])
+                    awaitUi { heart()?.isSelected == false }
+                    instrumentation.runOnMainSync { activity.closePlayerDetails() }
+                    instrumentation.runOnMainSync {
+                        val list = field(activity, "list") as ListView
+                        for (position in listOf(2, 1)) {
+                            assertTrue(list.performItemClick(list.getChildAt(position), position, list.adapter.getItemId(position)))
+                        }
+                    }
+                    val latest = listOf(songs[1], songs[2], songs[0]) + existing
+                    awaitUi { activity.settingsPlayer()?.queueState?.value?.songs == latest }
+                    assertEquals(latest, lists.songs(trial))
+                }
+            } finally {
+                songs.forEach { lists.remove(trial, it) }
+                lists.remove(favorites, songs[0])
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun onlinePlaylistPlaysDirectlyAndThePopupSavesAllPagesAsALocalPlaylist() = runBlocking {
+        val context = instrumentation.targetContext
+        val base = System.nanoTime()
+        val name = "Online playlist $base"
+        val online = OnlinePlaylist("1", "8", name, "Artist")
+        val songs = (1..3).map { offset ->
+            val id = base + offset
+            Song(id, Uri.EMPTY, "Playlist song $offset", "Artist", 60_000, "kw", """{"songmid":"$id"}""")
+        }
+        Playlists(context).use { lists ->
+            try {
+                Fixture().use { fixture ->
+                    val activity = fixture.activity
+                    instrumentation.runOnMainSync {
+                        activity.onlinePlaylistSongs = { _, page -> when (page) {
+                            1 -> songs.take(2)
+                            2 -> songs.drop(1)
+                            else -> emptyList()
+                        } }
+                        activity.openBrowserPlaylist(online)
+                    }
+                    awaitUi { (field(activity, "list") as ListView).count == 2 && activity.settingsPlayer() != null }
+                    instrumentation.runOnMainSync {
+                        val list = field(activity, "list") as ListView
+                        assertTrue(list.performItemClick(list.getChildAt(1), 1, list.adapter.getItemId(1)))
+                    }
+                    awaitUi {
+                        activity.settingsPlayer()?.queueState?.value?.let { it.songs == songs.take(2) && it.index == 1 } == true
+                    }
+                    assertTrue(lists.songs(lists.trialList()).none { it in songs })
+                    instrumentation.runOnMainSync { root(activity).findViewWithTag<View>("music-list-actions").performClick() }
+                    fun popup() = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull {
+                        it.findViewWithTag<ListView>("playlist-actions-menu")?.takeIf(View::isShown)
+                    }
+                    awaitUi { popup()?.findViewWithTag<View>("playlist-actions-save-local")?.isShown == true }
+                    instrumentation.runOnMainSync {
+                        val menu = popup()!!
+                        val option = menu.findViewWithTag<TextView>("playlist-actions-save-local")
+                        assertEquals(activity.getString(R.string.playlist_save_local), option.text)
+                        val position = menu.getPositionForView(option)
+                        assertTrue(menu.performItemClick(option, position, menu.adapter.getItemId(position)))
+                    }
+                    fun confirm() = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull {
+                        it.findViewById<View>(android.R.id.button1)?.takeIf(View::isShown)
+                    }
+                    awaitUi { confirm() != null }
+                    instrumentation.runOnMainSync { confirm()!!.performClick() }
+                    val saved = kotlinx.coroutines.withTimeout(10_000) {
+                        var copy = lists.list().firstOrNull { it.name == name }
+                        while (copy == null) { delay(50); copy = lists.list().firstOrNull { it.name == name } }
+                        copy
+                    }
+                    assertNull(saved.source)
+                    assertNull(saved.sourceListId)
+                    assertEquals(songs, lists.songs(saved.id))
+                }
+            } finally { lists.list().filter { it.name == name }.forEach { lists.delete(it.id) } }
+        }
+    }
+
     private fun measure(activity: MainActivity, widthDp: Int, heightDp: Int): ViewGroup {
         val root = root(activity); val density = activity.resources.displayMetrics.density
         repeat(2) {

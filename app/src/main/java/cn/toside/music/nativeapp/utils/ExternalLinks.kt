@@ -90,9 +90,14 @@ internal object ExternalLinks {
         result(id ?: error("无法解析歌单链接"))
     }
     suspend fun allSongs(list: OnlinePlaylist, context: Context? = null): List<Song> {
-        val api = OnlinePlaylists(context); val result = mutableListOf<Song>(); val seen = mutableSetOf<Pair<String, Long>>()
+        val api = OnlinePlaylists(context)
+        return allSongs { page -> api.songs(list, page) }
+    }
+
+    internal suspend fun allSongs(loadPage: suspend (Int) -> List<Song>): List<Song> {
+        val result = mutableListOf<Song>(); val seen = mutableSetOf<Pair<String, Long>>()
         for (page in 1..1000) {
-            val items = api.songs(list, page)
+            val items = loadPage(page)
             val fresh = items.filter { seen.add(it.source to it.id) }
             if (fresh.isEmpty()) return result
             result.addAll(fresh)

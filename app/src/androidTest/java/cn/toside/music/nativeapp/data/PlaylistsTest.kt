@@ -105,6 +105,31 @@ class PlaylistsTest {
         }
     }
 
+    @Test fun promotingTrialSongsKeepsTheirOrderAndSyncsWithoutDuplicates() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "trial-order-${System.nanoTime()}.db"
+        val first = Song(1, Uri.EMPTY, "First", "Artist", 1000, "kw", """{"songmid":"1"}""")
+        val second = Song(1, Uri.EMPTY, "Second", "Artist", 1000, "wy", """{"songmid":"1"}""")
+        try {
+            Playlists(context, name).use { lists ->
+                lists.setSyncTracking(true)
+                assertEquals(listOf(first), lists.promoteTrialSong(first))
+                assertEquals(listOf(second, first), lists.promoteTrialSong(second))
+                assertEquals(listOf(first, second), lists.promoteTrialSong(first))
+                assertEquals(listOf(first, second), lists.promoteTrialSong(first))
+                assertEquals(listOf(first, second), lists.songs(lists.trialList()))
+
+                val actions = lists.pendingSyncActions(emptyMap()).map { it.event }
+                assertEquals(listOf("list_music_add", "list_music_add", "list_music_update_position"),
+                    actions.map { it.getString("action") })
+                val blank = JSONObject("""{"defaultList":[],"loveList":[],"userList":[]}""")
+                val replay = actions.fold(blank) { snapshot, event -> SyncListReducer.apply(snapshot, event) }
+                assertEquals(lists.syncSnapshot(emptyMap()).getJSONArray("defaultList").toString(),
+                    replay.getJSONArray("defaultList").toString())
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun localEditsProduceReplayableSyncEventsAndPreserveMovedMetadata() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "playlist-edits-${System.nanoTime()}.db"; val lists = Playlists(context, name)

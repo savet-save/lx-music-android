@@ -117,6 +117,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
@@ -143,6 +145,9 @@ class MainActivity : FragmentActivity() {
     private var syncBound = false
     private var syncObserverJob: Job? = null
     private var playlistChangesJob: Job? = null
+    private val trialPlaybackOrder = Mutex()
+    private var pagePlaybackRequest = 0L
+    private var detailFavoriteJob: Job? = null
     private var syncConflictId: Long? = null
     private var allSongs = emptyList<Song>()
     private var visibleSongs = emptyList<Song>()
@@ -339,6 +344,7 @@ class MainActivity : FragmentActivity() {
             service = (binder as PlaybackService.LocalBinder).service
             service?.refreshLyricPreferences()
             stateJob = scope.launch { service?.state?.collectLatest { renderPlayer(it) } }
+            refreshDetailFavorite(service?.state?.value?.song)
             lyricJob = scope.launch { service?.lyricState?.collectLatest { value ->
                 if (value.key == lyricKey) {
                     lyricLines = value.lines
@@ -458,7 +464,12 @@ class MainActivity : FragmentActivity() {
         if (bound) return
         bound = bindService(Intent(this, PlaybackService::class.java), connection, Context.BIND_AUTO_CREATE)
         syncBound = bindService(Intent(this, SyncService::class.java), syncConnection, Context.BIND_AUTO_CREATE)
-        playlistChangesJob = scope.launch { playlists.changes.onStart { emit(Unit) }.collectLatest { refreshSynchronizedPlaylist() } }
+        playlistChangesJob = scope.launch {
+            playlists.changes.onStart { emit(Unit) }.collectLatest {
+                service?.let { refreshDetailFavorite(it.state.value.song) }
+                refreshSynchronizedPlaylist()
+            }
+        }
         try { SyncService.resumeIfEnabled(this) }
         catch (e: RuntimeException) { toast(getString(R.string.ui_671ad117f5de, java.lang.String.valueOf(e.localizedMessage))) }
         if (updateCheckJob?.isActive != true) {
@@ -476,7 +487,7 @@ class MainActivity : FragmentActivity() {
         suggestionJob?.cancel()
         service?.savePlaybackPosition()
         if (bound) { unbindService(connection); bound = false; service = null }
-        syncObserverJob?.cancel(); playlistChangesJob?.cancel()
+        syncObserverJob?.cancel(); playlistChangesJob?.cancel(); detailFavoriteJob?.cancel()
         if (syncBound) { unbindService(syncConnection); syncBound = false; syncService = null }
         super.onStop()
     }
@@ -935,10 +946,11 @@ class MainActivity : FragmentActivity() {
         }
         listHeader.addView(heading, LinearLayout.LayoutParams(0, dp(48), 1f))
         listActionButton = TextView(this).apply {
+            tag = "music-list-actions"
             text = 59660.toChar().toString(); typeface = iconFont; textSize = 18f; gravity = Gravity.CENTER; setTextColor(foreground); contentDescription = getString(R.string.ui_073a0d57165c)
             background = lx.touch(); isFocusable = true
             setOnClickListener {
-                if (boardMode || onlinePlaylistMode) showOnlineListActions()
+                if (boardMode || onlinePlaylistMode) showOnlineListActions(it)
                 else {
                     if (!onlineMode) playlistDrawer?.close(false)
                     val visible = search.visibility != View.VISIBLE
@@ -1721,6 +1733,7 @@ class MainActivity : FragmentActivity() {
     internal fun chartsFragment() = navigationHost()?.childFragmentManager?.primaryNavigationFragment as? ChartsFragment
     internal fun playPageSongs(songs: List<Song>, position: Int) {
         val song = songs.getOrNull(position) ?: return
+        pagePlaybackRequest++
         val action = AudioAction.Play(songs.toList(), position)
         if (PermissionPolicy.requiresLibraryAccess(this, song) && !hasAudioPermission()) requestAudioAccess(action) else performAudioAction(action)
     }
@@ -1733,10 +1746,11 @@ class MainActivity : FragmentActivity() {
         val position = songs.indexOf(song)
         if (position < 0) return
         if (isCatalogPage && !playlistSearchMode) {
+            val request = ++pagePlaybackRequest
             scope.launch {
                 try {
-                    playlists.add(playlists.trialList(), song)
-                    playPageSongs(songs, position)
+                    val queue = trialPlaybackOrder.withLock { playlists.promoteTrialSong(song) }
+                    if (request == pagePlaybackRequest) playPageSongs(queue, 0)
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { toast(getString(R.string.ui_3350538a51ed, e.localizedMessage.orEmpty())) }
             }
@@ -2005,30 +2019,47 @@ class MainActivity : FragmentActivity() {
         listActionButton.text = (if (menu) 59667 else 59660).toChar().toString()
         listActionButton.contentDescription = if (menu) getString(R.string.ui_7b1b6d54c192) else getString(R.string.ui_073a0d57165c)
     }
-    private fun showOnlineListActions() {
-        val choose = if (boardMode) getString(R.string.ui_5dd238551428) else getString(R.string.ui_0650128981bd)
-        AlertDialog.Builder(this).setTitle(getString(R.string.ui_68f0bc744846)).setItems(arrayOf(choose, getString(R.string.ui_7f7653be272b))) { _, which ->
-            if (which == 0) { if (boardMode) showBoards() else showOnlinePlaylists() }
-            else if (allSongs.isNotEmpty()) saveCurrentOnlineList() else toast(getString(R.string.ui_24f59c4dbea0))
-        }.show()
+    private fun showOnlineListActions(anchor: View) {
+        val actions = buildList {
+            add("switch" to if (boardMode) R.string.ui_5dd238551428 else R.string.ui_0650128981bd)
+            if (onlinePlaylistMode) add("save-local" to R.string.playlist_save_local)
+            add("save-loaded" to R.string.ui_7f7653be272b)
+        }
+        val disabled = if (allSongs.isEmpty()) setOf("save-loaded") else emptySet()
+        playlistActionsPopup.show(anchor, actions.map { it.first }, actions.map { getString(it.second) }, "", palette,
+            alignEnd = true, disabled = disabled) { action ->
+            when (action) {
+                "switch" -> if (boardMode) showBoards() else showOnlinePlaylists()
+                "save-local" -> saveCurrentOnlineList(asLocal = true)
+                "save-loaded" -> saveCurrentOnlineList()
+            }
+        }
     }
     private fun showOnlinePlaylists() = showPlaylistBrowser()
     private fun showPlaylistSearch() { showMusicPage(); playlistSearchMode = true; openSearchPage(false) }
-    private fun saveCurrentOnlineList() {
-        val sourceName = if (boardMode) selectedBoard?.name else selectedOnlinePlaylist?.name
+    private fun saveCurrentOnlineList(asLocal: Boolean = false) {
+        val original = selectedOnlinePlaylist.takeIf { onlinePlaylistMode }
+        val sourceName = if (boardMode) selectedBoard?.name else original?.name
         val input = EditText(this).apply { setSingleLine(true); setText(sourceName ?: getString(R.string.ui_006d2287b3ea)) }
         val songs = allSongs.toList()
-        AlertDialog.Builder(this).setTitle(getString(R.string.ui_7f7653be272b)).setView(input)
-            .setMessage(getString(R.string.ui_ce626c5abcb8, java.lang.String.valueOf(songs.size)))
+        AlertDialog.Builder(this).setTitle(if (asLocal) R.string.playlist_save_local else R.string.ui_7f7653be272b).setView(input)
+            .setMessage(if (asLocal) getString(R.string.playlist_save_local_hint)
+                else getString(R.string.ui_ce626c5abcb8, java.lang.String.valueOf(songs.size)))
             .setNegativeButton(getString(R.string.ui_2cd0f3be8738), null).setPositiveButton(getString(R.string.ui_a3030bf8f16d)) { _, _ ->
                 val name = input.text.toString().trim()
                 if (name.isEmpty()) { toast(getString(R.string.ui_ff45f8f5d491)); return@setPositiveButton }
                 scope.launch {
                     try {
-                        val original = selectedOnlinePlaylist.takeIf { onlinePlaylistMode }
-                        if (original != null) playlists.importOnline(original.copy(name = name), songs)
-                        else playlists.importLists(listOf(ImportedList(name, songs)))
-                        toast(getString(R.string.ui_1d8c2c9c0aba, java.lang.String.valueOf(songs.size)))
+                        val selectedSongs = if (asLocal && original != null) {
+                            toast(getString(R.string.ui_129963b15e11))
+                            ExternalLinks.allSongs { page -> onlinePlaylistSongs(original, page) }
+                        } else songs
+                        if (selectedSongs.isEmpty()) { toast(getString(R.string.ui_24f59c4dbea0)); return@launch }
+                        val count = if (!asLocal && original != null) {
+                            playlists.importOnline(original.copy(name = name), selectedSongs)
+                            selectedSongs.size
+                        } else playlists.importLists(listOf(ImportedList(name, selectedSongs)))
+                        toast(getString(R.string.ui_1d8c2c9c0aba, java.lang.String.valueOf(count)))
                     }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { toast(getString(R.string.ui_749d84b5fa76, java.lang.String.valueOf(e.localizedMessage))) }
@@ -2204,6 +2235,7 @@ class MainActivity : FragmentActivity() {
     }
     internal fun releasePlayerDetailView(view: View?) {
         if (detailContent !== view) return
+        detailFavoriteJob?.cancel()
         detailScroll?.cancelPreview()
         detailContent?.setPlaying(false)
         detailContent = null; detailTitle = null; detailTime = null; detailSeek = null; detailToggle = null; detailMode = null
@@ -2247,7 +2279,7 @@ class MainActivity : FragmentActivity() {
 
     private fun renderDetails(state: PlayerState) {
         val content = detailContent ?: return
-        content.renderSong(state.song)
+        if (content.renderSong(state.song)) refreshDetailFavorite(state.song)
         content.setPlaying(state.playing && !state.preparing)
         content.status.apply {
             text = state.error.orEmpty()
@@ -2398,6 +2430,13 @@ class MainActivity : FragmentActivity() {
     private fun songFromBundle(bundle: Bundle): Song = Song(bundle.getLong("id"), Uri.parse(bundle.getString("uri") ?: ""),
         bundle.getString("title") ?: "", bundle.getString("artist") ?: "", bundle.getLong("duration"),
         bundle.getString("source") ?: "local", bundle.getString("sourceInfo"))
+    private fun refreshDetailFavorite(song: Song?) {
+        detailFavoriteJob?.cancel()
+        val content = detailContent ?: return
+        if (song == null) { content.showCollected(false); return }
+        detailFavoriteJob = scope.launch { content.showCollected(playlists.isFavorite(song)) }
+    }
+
     private fun togglePlayback() {
         val player = service ?: return
         if (player.state.value.playRequested) { player.pause(); return }
