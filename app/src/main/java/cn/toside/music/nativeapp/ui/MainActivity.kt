@@ -2815,7 +2815,6 @@ class MainActivity : FragmentActivity() {
             return
         }
         downloadQualityDialog = showDownloadQuality(this, song, palette, lx, scope,
-            probeEnabled = !onMeteredNetwork(),
             probe = { quality, progress ->
                 val cached = withContext(Dispatchers.IO) { AudioStreamCache.get(applicationContext).completeAudio(song, quality) != null }
                 if (cached) progress(DownloadProbe.MAX_BYTES)

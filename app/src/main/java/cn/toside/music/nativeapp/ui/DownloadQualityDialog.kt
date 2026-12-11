@@ -74,7 +74,6 @@ internal fun showMusicDownloadMeteredDialog(activity: Activity, start: (Boolean)
 
 internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPalette, styles: LxStyles,
     parentScope: CoroutineScope, probe: suspend (String, (Int) -> Unit) -> Unit,
-    probeEnabled: Boolean = true,
     dismissed: (Dialog) -> Unit = {},
     selected: (String) -> Unit): Dialog {
     val qualities = runCatching { JSONObject(song.sourceInfo.orEmpty()) }.getOrNull()
@@ -124,7 +123,7 @@ internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPale
             isAllCaps = false; minHeight = styles.dp(48); setPaddingRelative(styles.dp(8), styles.dp(8), styles.dp(80), styles.dp(8))
             setTextColor(blendARGB(palette.foreground, palette.primary, .45f))
             background = styles.touch(styles.selected); backgroundTintList = null; stateListAnimator = null
-            contentDescription = if (probeEnabled) "$text · ${activity.getString(R.string.download_probe_checking)}" else text
+            contentDescription = "$text · ${activity.getString(R.string.download_probe_checking)}"
             setOnClickListener { dialog.dismiss(); selected(code) }
         }
         row.addView(button, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -134,7 +133,6 @@ internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPale
             indeterminateTintList = ColorStateList.valueOf(palette.primary)
             progressBackgroundTintList = ColorStateList.valueOf(palette.divider)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            if (!probeEnabled) visibility = View.GONE
         }
         val result = TextView(activity).apply {
             tag = "download-quality-result-$code"; textSize = 21f; gravity = Gravity.CENTER
@@ -146,7 +144,7 @@ internal fun showDownloadQuality(activity: Activity, song: Song, palette: UiPale
             addView(result, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }, FrameLayout.LayoutParams(styles.dp(72), MATCH_PARENT, Gravity.END))
         body.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = styles.dp(8) })
-        if (probeEnabled) work.launch {
+        work.launch {
             val usable = try {
                 permits.withPermit {
                     withTimeout(120_000) {
