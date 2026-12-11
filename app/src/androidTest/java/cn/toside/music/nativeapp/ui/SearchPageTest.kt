@@ -312,7 +312,7 @@ class SearchPageTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    fun searchRowAndMenuPlaybackAddOnlyChosenSongsToTrialList() = runBlocking {
+    fun searchRowAndMenuPlaybackPromoteOnlyChosenSongsAndUseTrialQueue() = runBlocking {
         val identity = System.nanoTime()
         val catalog = SearchCatalog(songSearch = { source, query, _ ->
             listOf(song(source, query).copy(id = identity, sourceInfo = """{"songmid":"$identity"}"""))
@@ -346,9 +346,9 @@ class SearchPageTest {
                         awaitUi { request() != null && request() !== previous }
                     }
                     clickRow()
-                    assertEquals(original + results[0], lists.songs(trialId))
+                    assertEquals(listOf(results[0]) + original, lists.songs(trialId))
                     clickRow()
-                    assertEquals(original + results[0], lists.songs(trialId))
+                    assertEquals(listOf(results[0]) + original, lists.songs(trialId))
                     val previous = request()
                     instrumentation.runOnMainSync {
                         val row = (field(activity, "list") as ListView).getChildAt(1) as ViewGroup
@@ -364,10 +364,11 @@ class SearchPageTest {
                         menu.performItemClick(menu.getChildAt(0), 0, menu.adapter.getItemId(0))
                     }
                     awaitUi { request() !== previous }
-                    assertEquals(original + results.take(2), lists.songs(trialId))
+                    val queue = listOf(results[1], results[0]) + original
+                    assertEquals(queue, lists.songs(trialId))
                     val action = requireNotNull(request())
-                    assertEquals(results, action.javaClass.getDeclaredField("songs").apply { isAccessible = true }.get(action))
-                    assertEquals(1, action.javaClass.getDeclaredField("position").apply { isAccessible = true }.get(action))
+                    assertEquals(queue, action.javaClass.getDeclaredField("songs").apply { isAccessible = true }.get(action))
+                    assertEquals(0, action.javaClass.getDeclaredField("position").apply { isAccessible = true }.get(action))
                 } finally {
                     instrumentation.runOnMainSync {
                         set(activity, "waitingForServicePlayback", null)
