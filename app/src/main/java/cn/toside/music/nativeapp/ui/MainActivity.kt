@@ -313,7 +313,6 @@ class MainActivity : FragmentActivity() {
     private var detailScroll: PlayerLyricScroll? = null
     private var detailCover: FrameLayout? = null
     private var detailCoverImage: ImageView? = null
-    private var detailPageToggle: TextView? = null
     private var detailShowingLyrics = false
     private var detailSeeking = false
     private var detailRenderedLines: List<LyricLine>? = null
@@ -2165,10 +2164,6 @@ class MainActivity : FragmentActivity() {
             } else detailScroll?.follow(detailActiveLine.coerceAtLeast(0))
         }).apply {
             lines.setPadding(dp(24), 0, dp(24), 0)
-            if (!uiLayout.splitPlayer) {
-                contentDescription = getString(R.string.ui_ccbb5ee62b1a)
-                setOnClickListener { toggleDetailPage() }
-            }
         }
         val content = PlayerDetailContent(this, uiLayout, palette, iconFont, scroll, PlayerDetailActions(
             close = ::closePlayerDetails, lyrics = ::toggleDetailPage,
@@ -2186,7 +2181,7 @@ class MainActivity : FragmentActivity() {
         detailContent = content
         detailTitle = content.title; detailTime = content.time; detailSeek = content.seek
         detailToggle = content.toggle; detailMode = content.mode; detailScroll = scroll
-        detailCover = content.cover; detailCoverImage = content.coverImage; detailPageToggle = content.pageToggle
+        detailCover = content.cover; detailCoverImage = content.coverImage
         detailShowingLyrics = showLyrics ?: uiLayout.splitPlayer
         content.showLyrics(detailShowingLyrics)
         detailSeek?.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -2212,7 +2207,7 @@ class MainActivity : FragmentActivity() {
         detailScroll?.cancelPreview()
         detailContent?.setPlaying(false)
         detailContent = null; detailTitle = null; detailTime = null; detailSeek = null; detailToggle = null; detailMode = null
-        detailScroll = null; detailCover = null; detailCoverImage = null; detailPageToggle = null
+        detailScroll = null; detailCover = null; detailCoverImage = null
         detailRenderedLines = null; detailActiveLine = -1; detailSeeking = false
     }
     private fun toggleDetailPage() {

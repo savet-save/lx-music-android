@@ -200,13 +200,11 @@ class PlayerDetailTest {
             assertTrue(fragment?.isAdded == true)
             assertTrue(fragment!!.requireView().isShown)
             assertEquals(activity.window.decorView.windowToken, fragment.requireView().windowToken)
-            val toggleField = MainActivity::class.java.getDeclaredField("detailPageToggle").apply { isAccessible = true }
-            val toggle = toggleField.get(activity) as View
-            instrumentation.runOnMainSync { toggle.performClick() }
-            val scrollField = MainActivity::class.java.getDeclaredField("detailScroll").apply { isAccessible = true }
-            val split = activity.resources.configuration.let { it.screenWidthDp >= 600 && it.screenHeightDp >= 480 }
-            assertEquals(if (split) View.GONE else View.VISIBLE, (scrollField.get(activity) as View).visibility)
-            if (split) instrumentation.runOnMainSync { toggle.performClick() }
+            val content = fragment.requireView() as PlayerDetailContent
+            val alreadyShowingLyrics = content.lyrics.visibility == View.VISIBLE
+            val center = if (alreadyShowingLyrics) content.lyrics else content.cover
+            instrumentation.runOnMainSync { assertTrue(center.performClick()) }
+            assertEquals(if (alreadyShowingLyrics) View.GONE else View.VISIBLE, content.lyrics.visibility)
             instrumentation.runOnMainSync { activity.closePlayerDetails() }
             val openSync = MainActivity::class.java.getDeclaredMethod("showSyncSettings").apply { isAccessible = true }
             instrumentation.runOnMainSync { openSync.invoke(activity) }

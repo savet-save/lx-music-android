@@ -62,13 +62,11 @@ internal class PlayerDetailContent(
     }
     val cover = AlbumCoverLayout(context, adaptive.splitPlayer).apply {
         tag = "player-artwork"; clipChildren = false; clipToPadding = false
-        contentDescription = context.getString(R.string.ui_ccbb5ee62b1a)
         setOnClickListener { actions.lyrics() }
     }
     private val record = PlayerRecordView(context, palette,
         styles.label("LX", 58f, palette.primary).apply { gravity = Gravity.CENTER }, readLevel, onRecordMotionChanged)
     val coverImage get() = record.image
-    val pageToggle = icon(59697, R.string.ui_9dbfa9b42bb3, 24f, actions.lyrics).apply { tag = "player-lyrics-toggle" }
     private val desktopLyricToggle = styles.label("词", 22f, palette.muted).apply {
         tag = "player-desktop-lyrics-toggle"
         gravity = Gravity.CENTER
@@ -143,6 +141,8 @@ internal class PlayerDetailContent(
         cover.addView(record, FrameLayout.LayoutParams(dp(240), dp(240), Gravity.CENTER))
         cover.addView(metadata, FrameLayout.LayoutParams(-1, -2))
         lyrics.isVerticalFadingEdgeEnabled = true; lyrics.setFadingEdgeLength(dp(56))
+        lyrics.contentDescription = context.getString(R.string.player_hide_lyrics)
+        lyrics.setOnClickListener { actions.lyrics() }
         body = PlayerBody(context, adaptive.splitPlayer, cover, lyrics, if (adaptive.splitPlayer) null else status)
         addView(body, LayoutParams(-1, 0, 1f))
 
@@ -153,8 +153,8 @@ internal class PlayerDetailContent(
             listOf(previous, toggle, next).forEach { addView(it, LayoutParams(0, -1, 1f)) }
         }
         val tools = LinearLayout(context).apply { tag = "player-tools"; gravity = Gravity.CENTER }
-        val toolViews = if (adaptive.splitPlayer) listOf(pageToggle, desktopLyricToggle, queue, comments, mode, collect)
-            else listOf(pageToggle, desktopLyricToggle, collect, mode, comments)
+        val toolViews = if (adaptive.splitPlayer) listOf(desktopLyricToggle, queue, comments, mode, collect)
+            else listOf(desktopLyricToggle, collect, mode, comments)
         toolViews.forEach { view ->
             if (adaptive.splitPlayer) view.textSize = 17f
             view.setTextColor(palette.muted)
@@ -196,9 +196,7 @@ internal class PlayerDetailContent(
     fun showLyrics(show: Boolean) {
         lyrics.visibility = if (show) View.VISIBLE else View.GONE
         cover.visibility = if (!adaptive.splitPlayer && show) View.GONE else View.VISIBLE
-        pageToggle.text = (if (show) 59698 else 59697).toChar().toString()
-        pageToggle.isSelected = show
-        pageToggle.contentDescription = context.getString(if (show) R.string.player_hide_lyrics else R.string.ui_9dbfa9b42bb3)
+        cover.contentDescription = context.getString(if (show) R.string.player_hide_lyrics else R.string.player_show_lyrics)
         body.requestLayout()
     }
 }

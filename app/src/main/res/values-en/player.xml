@@ -1,6 +1,7 @@
 <resources>
     <string name="player_play_mode">Play mode</string>
     <string name="player_hide_lyrics">Hide lyrics</string>
+    <string name="player_show_lyrics">Show lyrics</string>
     <string name="desktop_lyrics_disable">Disable desktop lyrics</string>
     <string name="desktop_lyrics_permission_required">Allow display over other apps in system settings</string>
     <string name="desktop_lyrics_follow_theme">Follow theme</string>

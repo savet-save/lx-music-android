@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -23,6 +24,15 @@ class PlayerDetailLayoutTest {
     private fun field(activity: MainActivity, name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.get(activity)
     private fun invoke(activity: MainActivity, name: String) = MainActivity::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(activity)
     private fun rect(root: ViewGroup, child: View) = Rect().also { child.getDrawingRect(it); root.offsetDescendantRectToMyCoords(child, it) }
+    private fun tapPlayerCenter(content: PlayerDetailContent) {
+        val body = content.lyrics.parent as View
+        val time = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(time, time, action, content.width / 2f, (body.top + body.bottom) / 2f, 0)
+            try { assertTrue(content.dispatchTouchEvent(event)) }
+            finally { event.recycle() }
+        }
+    }
     private fun snapshot(name: String, content: View) {
         if (InstrumentationRegistry.getArguments().getString("playerScreenshots") != "true") return
         val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "player-style-validation").apply { mkdirs() }
@@ -46,17 +56,22 @@ class PlayerDetailLayoutTest {
             instrumentation.waitForIdleSync()
             listOf(AdaptiveLayout(360, 780), AdaptiveLayout(360, 640), AdaptiveLayout(600, 800),
                 AdaptiveLayout(1024, 700), AdaptiveLayout(844, 390)).forEach { layout ->
-                instrumentation.runOnMainSync {
-                    adaptiveField.set(activity, layout)
-                    invoke(activity, "showPlayerDetails")
-                    val content = field(activity, "detailContent") as PlayerDetailContent
-                    val density = content.resources.displayMetrics.density
-                    val width = (layout.widthDp * density).toInt(); val height = (layout.heightDp * density).toInt()
+                lateinit var content: PlayerDetailContent
+                val density = activity.resources.displayMetrics.density
+                val width = (layout.widthDp * density).toInt()
+                val height = (layout.heightDp * density).toInt()
+                fun layoutContent() {
                     repeat(2) {
                         content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
                         content.layout(0, 0, width, height)
                     }
+                }
+                instrumentation.runOnMainSync {
+                    adaptiveField.set(activity, layout)
+                    invoke(activity, "showPlayerDetails")
+                    content = field(activity, "detailContent") as PlayerDetailContent
+                    layoutContent()
                     val back = content.findViewWithTag<TextView>("page-back")
                     val header = content.findViewWithTag<ViewGroup>("player-header")
                     val more = header.findViewWithTag<TextView>("player-more")
@@ -72,6 +87,8 @@ class PlayerDetailLayoutTest {
                     val footer = content.findViewWithTag<View>("player-footer")
                     val controls = content.findViewWithTag<View>("player-controls")
                     val tools = content.findViewWithTag<View>("player-tools")
+                    assertNull(tools.findViewWithTag<View>("player-lyrics-toggle"))
+                    assertNotNull(tools.findViewWithTag<View>("player-desktop-lyrics-toggle"))
                     val seek = rect(content, content.seek)
                     val controlRect = rect(content, controls)
                     assertEquals(album.width, album.height)
@@ -109,14 +126,20 @@ class PlayerDetailLayoutTest {
                         assertTrue(content.title.textSize > content.artist.textSize)
                     }
                     snapshot("${layout.widthDp}x${layout.heightDp}-cover", content)
-                    content.pageToggle.performClick()
-                    assertEquals(if (layout.splitPlayer) View.GONE else View.VISIBLE, content.lyrics.visibility)
+                    tapPlayerCenter(content)
+                }
+                instrumentation.waitForIdleSync()
+                instrumentation.runOnMainSync {
+                    assertEquals("First center tap at $layout", if (layout.splitPlayer) View.GONE else View.VISIBLE, content.lyrics.visibility)
+                    layoutContent()
                     if (!layout.splitPlayer) {
-                        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                        content.layout(0, 0, width, height)
                         snapshot("${layout.widthDp}x${layout.heightDp}-lyrics", content)
                     }
+                    tapPlayerCenter(content)
+                }
+                instrumentation.waitForIdleSync()
+                instrumentation.runOnMainSync {
+                    assertEquals("Second center tap at $layout", if (layout.splitPlayer) View.VISIBLE else View.GONE, content.lyrics.visibility)
                     activity.closePlayerDetails()
                     activity.supportFragmentManager.executePendingTransactions()
                 }
