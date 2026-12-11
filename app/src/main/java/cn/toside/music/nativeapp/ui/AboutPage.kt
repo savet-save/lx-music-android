@@ -14,8 +14,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Switch
@@ -469,19 +467,4 @@ internal class AboutPage(
     }
 
     override fun close() { networkDialog?.dismiss(); work.cancel() }
-}
-
-internal fun diagnosticsContent(activity: Activity, scope: CoroutineScope, content: LinearLayout, export: () -> Unit) {
-    val preferences = AppPreferences(activity); val log = DiagnosticLog(activity)
-    listOf(R.string.ui_c7520af426a5 to DiagnosticLog.SYNC, R.string.ui_8a57b342c746 to DiagnosticLog.SOURCE).forEach { (label, key) ->
-        content.addView(CheckBox(activity).apply {
-            text = activity.getString(label); isChecked = preferences.bool(key)
-            setOnCheckedChangeListener { _, value -> preferences.set(key, value) }
-        })
-    }
-    val text = TextView(activity).apply { textSize = 12f; setTextIsSelectable(true); minLines = 4; tag = "diagnostics-content" }
-    fun refresh() { scope.launch { text.text = log.read().ifBlank { activity.getString(R.string.ui_10fafbeaa7fd) } } }
-    content.addView(Button(activity).apply { setText(R.string.ui_76420433f22d); setOnClickListener { export() } })
-    content.addView(Button(activity).apply { setText(R.string.ui_1ef3de06b32e); setOnClickListener { scope.launch { log.clear(); refresh() } } })
-    content.addView(text); refresh()
 }

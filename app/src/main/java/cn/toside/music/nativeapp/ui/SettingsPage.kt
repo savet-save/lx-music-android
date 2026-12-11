@@ -37,6 +37,7 @@ import cn.toside.music.nativeapp.source.UserSourceLibrary
 import cn.toside.music.nativeapp.source.UserSourceUpdate
 import cn.toside.music.nativeapp.sync.BackgroundSyncState
 import cn.toside.music.nativeapp.update.NativeReleases
+import cn.toside.music.nativeapp.utils.DiagnosticLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -216,11 +217,7 @@ internal class SettingsPage(
             "cache" -> cache()
             "sync" -> { syncSection = SyncSettingsSection(activity, scope, content, styles, palette, actions, syncAddress); section = syncSection }
             "about" -> { section = AboutPage(activity, scope, content, styles, palette, ::updateVersionNotice) }
-            "diagnostics" -> {
-                val work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
-                section = AutoCloseable { work.cancel() }
-                diagnosticsContent(activity, work, content, actions.exportLogs)
-            }
+            "diagnostics" -> diagnostics()
         }
         renderSyncState(actions.syncState()); updateVersionNotice()
         val selected = current
@@ -675,6 +672,50 @@ internal class SettingsPage(
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { status.text = activity.getString(R.string.ui_2ff467120772, e.localizedMessage.orEmpty()) }
         } }
+    }
+
+    private fun diagnostics() {
+        listOf(R.string.ui_c7520af426a5 to DiagnosticLog.SYNC, R.string.ui_8a57b342c746 to DiagnosticLog.SOURCE).forEach { (title, key) ->
+            switchRow(title, "settings-$key", preferences.bool(key))
+                .setOnCheckedChangeListener { _, value -> preferences.set(key, value) }
+        }
+
+        val log = DiagnosticLog(activity)
+        val entries = label("", 13f).apply {
+            tag = "diagnostics-content"
+            background = styles.shape(styles.panel, radius = 12, border = palette.divider)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            minHeight = dp(96)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setTextIsSelectable(true)
+        }
+        fun refreshEntries(clear: Boolean = false) {
+            pageJob?.cancel()
+            pageJob = scope.launch {
+                if (clear) log.clear()
+                val value = log.read()
+                val empty = value.isBlank()
+                entries.setTextColor(if (empty) palette.muted else palette.foreground)
+                entries.text = if (empty) text(R.string.ui_10fafbeaa7fd) else value
+            }
+        }
+
+        val buttons = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            addView(styles.button(text(R.string.ui_76420433f22d), primary = true, click = actions.exportLogs).apply {
+                tag = "diagnostics-export"
+                background = styles.touch(styles.actionColor, radius = 8)
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+            addView(styles.button(text(R.string.ui_1ef3de06b32e)) { refreshEntries(clear = true) }.apply {
+                tag = "diagnostics-clear"
+                setTextColor(styles.actionColor)
+                background = styles.touch(palette.surface, radius = 8, border = palette.divider)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        content.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        content.addView(entries, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        refreshEntries()
     }
 
     private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
