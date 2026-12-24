@@ -44,4 +44,16 @@ class OnlineSearchTest {
         assertEquals("2", JSONObject(mg.single().sourceInfo!!).getString("copyrightId"))
         assertEquals(90_000L, mg.single().duration)
     }
+
+    @Test fun convertsNeteaseSearchResultsWithSongFieldsInBaseInfo() {
+        val song = OnlineSearch().parseWy(JSONArray("""[{"baseInfo":{"id":77,"name":"Song","dt":61000,
+          "ar":[{"name":"Singer"}],"al":{"id":9,"name":"Album"},"privilege":{"maxbr":320000}}}]""")).single()
+        val info = JSONObject(song.sourceInfo!!)
+        assertEquals(77L, song.id)
+        assertEquals("Song", song.title)
+        assertEquals("Singer", song.artist)
+        assertEquals("01:01", info.getString("interval"))
+        assertEquals(9, info.getInt("albumId"))
+        assertEquals(2, info.getJSONArray("types").length())
+    }
 }

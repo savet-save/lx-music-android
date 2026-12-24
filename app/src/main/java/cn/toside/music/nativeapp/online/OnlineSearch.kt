@@ -177,7 +177,7 @@ class OnlineSearch(private val context: android.content.Context? = null) {
         }
     }
     private fun searchWy(query: String, page: Int): List<Song> {
-        val path = "/api/search/song/list/page"
+        val path = "/api/search/song/page"
         val data = JSONObject().put("keyword", query).put("needCorrect", "1").put("channel", "typing")
             .put("offset", 20 * (page - 1)).put("scene", "normal").put("total", page == 1).put("limit", 20).toString()
         val params = eapi(path, data)
@@ -204,7 +204,8 @@ class OnlineSearch(private val context: android.content.Context? = null) {
     }
     internal fun parseWy(resources: JSONArray): List<Song> = buildList {
         for (i in 0 until resources.length()) {
-            val item = resources.optJSONObject(i)?.optJSONObject("baseInfo")?.optJSONObject("simpleSongData") ?: continue
+            val baseInfo = resources.optJSONObject(i)?.optJSONObject("baseInfo") ?: continue
+            val item = baseInfo.optJSONObject("simpleSongData") ?: baseInfo
             val id = item.optString("id"); if (id.isBlank()) continue
             val singers = item.optJSONArray("ar") ?: JSONArray()
             val singer = (0 until singers.length()).mapNotNull { singers.optJSONObject(it)?.optString("name") }.joinToString("、")
